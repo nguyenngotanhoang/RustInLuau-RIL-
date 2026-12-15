@@ -4,7 +4,7 @@ RustInLuau (`rsluau`) is a compiler written in Rust that turns Rust-style `.rslu
 
 I wanted Luau to feel closer to Rust without dragging in a heavy WASM runtime or unreadable bytecode output. If you've spent a year or so writing Luau (or Roblox scripts) and keep running into silent `nil` bugs, messy tables, or GC spikes in hot loops, this gives you most of Rust's static checks and speed while spitting out Luau you can actually read.
 
-Want to build it, run examples, or check the CLI commands? See [Usage.md](./Usage.md).
+Want to build it, run examples, or check the CLI commands? See [Usage.md](./Usage.md). You can also browse compiled `.rsluau` -> `.luau` examples on the [Code Preview page](https://nguyenngotanhoang.github.io/RustInLuau-RIL-/) or check the raw [Benchmark Verification report](./benchmarks/BENCHMARKS.md).
 
 ## How it actually works
 
@@ -15,7 +15,7 @@ Two parts matter most for speed on Luau's native codegen:
 - `#[packed]` structs and `BufferVec<T>` store fields in one contiguous Luau `buffer` at fixed byte offsets; hot loops also hoist the buffer pointer and stride offset automatically so `particles[i].x += particles[i].vx * dt` compiles straight to `buffer.readf32` / `buffer.writef32` with no table allocations.
 - Chained iterators like `(1..=100).filter(|x| x % 2 == 0).map(|x| x * x).sum()` fuse into a single flat numeric `for` loop instead of allocating intermediate arrays and closures.
 
-On a 20,000-particle physics loop (100 steps, 2M updates) tested with `luau --codegen` on ARM64, `#[packed]` `BufferVec` finished in ~49 ms with ~682 KB of heap compared to ~206 ms and ~6.3 MB for `--!native` Luau tables (and ~395 ms in the plain VM). On x86_64 it was ~20 ms vs ~49 ms. You can re-run those numbers yourself with `bash benchmarks/run_benchmarks.sh`.
+On a 20,000-particle physics loop (100 steps, 2M updates) tested with `luau --codegen` on ARM64, `#[packed]` `BufferVec` finished in ~60 ms median (~49 ms idle) with ~682 KB of heap compared to ~241 ms median (~206 ms idle) and ~6.3 MB for `--!native` Luau tables (and ~455 ms in the plain VM). On x86_64 it was ~20 ms vs ~49 ms. Full multi-run logs, generated `.luau` SHA-256 hashes, and caveats are in [benchmarks/BENCHMARKS.md](./benchmarks/BENCHMARKS.md), or re-run it yourself with `bash benchmarks/run_benchmarks.sh`.
 
 ## Learning curve without hitting a wall
 

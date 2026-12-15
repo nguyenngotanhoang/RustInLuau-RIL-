@@ -1,0 +1,1248 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RustInLuau (rsluau v0.2.0) - Code Preview &amp; Benchmarks</title>
+  <meta name="description" content="Side-by-side .rsluau to --!strict --!native Luau compiler output previews and reproducible ARM64/x86_64 benchmarks for RustInLuau v0.2.0.">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("rsluau-theme");
+        if (saved === "dark" || saved === "light") {
+          document.documentElement.dataset.theme = saved;
+        } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+          document.documentElement.dataset.theme = "dark";
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --surface: #f6f6f4;
+      --surface-alt: #efefe9;
+      --text: #161614;
+      --muted: #52524c;
+      --border: #d8d8d2;
+      --accent: #a93814;
+      --accent-hover: #8d2e10;
+      --accent-fg: #ffffff;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    :root[data-theme="dark"] {
+      --bg: #121210;
+      --surface: #1b1b18;
+      --surface-alt: #242420;
+      --text: #ededeb;
+      --muted: #a8a8a0;
+      --border: #32322c;
+      --accent: #f08056;
+      --accent-hover: #f59a77;
+      --accent-fg: #121210;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 16px;
+      line-height: 1.55;
+      -webkit-text-size-adjust: 100%;
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    a:hover {
+      color: var(--accent-hover);
+    }
+
+    a:focus-visible,
+    button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 0;
+      padding: 10px 14px;
+      background: var(--accent);
+      color: var(--accent-fg);
+      text-decoration: none;
+      font-weight: 600;
+      z-index: 100;
+    }
+
+    .skip-link:focus {
+      left: 12px;
+      top: 12px;
+    }
+
+    .wrap {
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Header */
+    .site-header {
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+    }
+
+    .header-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px 20px;
+      padding: 12px 0;
+    }
+
+    .brand {
+      font-weight: 700;
+      font-size: 1rem;
+      color: var(--text);
+      text-decoration: none;
+      display: inline-flex;
+      align-items: baseline;
+      gap: 8px;
+      min-height: 44px;
+      align-items: center;
+    }
+
+    .brand:hover {
+      color: var(--accent);
+    }
+
+    .brand-ver {
+      font-family: var(--font-mono);
+      font-size: 0.85rem;
+      font-weight: 400;
+      color: var(--muted);
+    }
+
+    .site-nav {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 16px;
+    }
+
+    .site-nav a {
+      color: var(--text);
+      text-decoration: none;
+      font-size: 0.94rem;
+      min-height: 44px;
+      display: inline-flex;
+      align-items: center;
+      padding: 0 2px;
+    }
+
+    .site-nav a:hover {
+      color: var(--accent);
+      text-decoration: underline;
+    }
+
+    .btn {
+      font-family: var(--font-sans);
+      font-size: 0.9rem;
+      font-weight: 500;
+      line-height: 1.2;
+      min-height: 44px;
+      padding: 8px 14px;
+      border-radius: 3px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      background: var(--surface);
+      border-color: var(--muted);
+      color: var(--text);
+    }
+
+    .btn:active {
+      background: var(--surface-alt);
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-fg);
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+      color: var(--accent-fg);
+    }
+
+    .btn-compact {
+      min-height: 44px;
+      padding: 6px 12px;
+      font-size: 0.84rem;
+    }
+
+    /* Intro */
+    .intro {
+      padding: 36px 0 28px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .intro h1 {
+      margin: 0 0 10px;
+      font-size: clamp(1.65rem, 3vw, 2.15rem);
+      line-height: 1.2;
+      letter-spacing: -0.015em;
+      font-weight: 700;
+    }
+
+    .intro p {
+      margin: 0 0 20px;
+      max-width: 72ch;
+      color: var(--muted);
+    }
+
+    .intro-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    /* Sections */
+    .section {
+      padding: 36px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .section:last-of-type {
+      border-bottom: 0;
+    }
+
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px 16px;
+      margin-bottom: 16px;
+    }
+
+    .section h2 {
+      margin: 0;
+      font-size: 1.3rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .section-note {
+      margin: 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    /* Preview workbench */
+    .workbench-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .tablist {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .tab-btn {
+      font-family: var(--font-sans);
+      font-size: 0.88rem;
+      font-weight: 500;
+      min-height: 44px;
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: var(--bg);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    .tab-btn:hover {
+      background: var(--surface);
+      border-color: var(--muted);
+    }
+
+    .tab-btn[aria-selected="true"] {
+      border-color: var(--accent);
+      border-bottom: 3px solid var(--accent);
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .mode-switch {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      overflow: hidden;
+    }
+
+    .mode-btn {
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      min-height: 44px;
+      padding: 8px 12px;
+      border: 0;
+      border-right: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      cursor: pointer;
+    }
+
+    .mode-btn:last-child {
+      border-right: 0;
+    }
+
+    .mode-btn:hover {
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    .mode-btn[aria-pressed="true"] {
+      background: var(--accent);
+      color: var(--accent-fg);
+      font-weight: 600;
+    }
+
+    .meta-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px 20px;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      background: var(--surface);
+      margin-bottom: 14px;
+      font-size: 0.9rem;
+    }
+
+    .meta-summary {
+      margin: 0;
+      color: var(--text);
+    }
+
+    .meta-tags {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+
+    .code-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 16px;
+      align-items: stretch;
+    }
+
+    .code-pane {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .code-pane-out {
+      border-top: 2px solid var(--accent);
+    }
+
+    .pane-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px 6px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+    }
+
+    .pane-title {
+      font-family: var(--font-mono);
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--text);
+      overflow-wrap: anywhere;
+    }
+
+    .pane-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    pre {
+      margin: 0;
+      padding: 14px;
+      overflow-x: auto;
+      max-width: 100%;
+      font-family: var(--font-mono);
+      font-size: 0.83rem;
+      line-height: 1.5;
+      tab-size: 4;
+      color: var(--text);
+    }
+
+    .code-pane pre {
+      max-height: 540px;
+      overflow-y: auto;
+      flex: 1;
+    }
+
+    .status-line {
+      min-height: 1.4em;
+      margin: 8px 0 0;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .status-line.is-error {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* Benchmarks */
+    .bench-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 24px;
+    }
+
+    .bench-block h3 {
+      margin: 0 0 10px;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+
+    th, td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+
+    thead th {
+      background: var(--surface);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    tbody tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .num {
+      text-align: right;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .row-highlight {
+      background: var(--surface);
+      font-weight: 600;
+    }
+
+    .row-highlight td:first-child {
+      border-left: 3px solid var(--accent);
+    }
+
+    .repro-bar {
+      margin-top: 20px;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 16px;
+    }
+
+    .repro-bar code {
+      font-family: var(--font-mono);
+      font-size: 0.88rem;
+      color: var(--text);
+      overflow-wrap: anywhere;
+    }
+
+    .caveat-list {
+      margin: 18px 0 0;
+      padding-left: 20px;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    .caveat-list li {
+      margin-bottom: 6px;
+    }
+
+    /* CLI & Quickstart */
+    .cli-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+      gap: 24px;
+      align-items: start;
+    }
+
+    .cmd-box {
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    .cmd-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      border-top: 1px solid var(--border);
+    }
+
+    .cmd-list li {
+      display: grid;
+      grid-template-columns: 110px minmax(0, 1fr);
+      gap: 10px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.9rem;
+    }
+
+    .cmd-list code {
+      font-family: var(--font-mono);
+      font-size: 0.86rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .cmd-list span {
+      color: var(--muted);
+    }
+
+    /* Footer */
+    .site-footer {
+      border-top: 1px solid var(--border);
+      padding: 20px 0 32px;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 10px 20px;
+    }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .noscript-box {
+      margin: 12px 0;
+      padding: 12px 14px;
+      border: 1px solid var(--accent);
+      background: var(--surface);
+      font-size: 0.9rem;
+    }
+
+    @media (max-width: 900px) {
+      .code-grid,
+      .cli-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .code-pane pre {
+        max-height: 420px;
+      }
+    }
+
+    @media (max-width: 560px) {
+      .wrap {
+        padding: 0 14px;
+      }
+      .intro {
+        padding: 24px 0 20px;
+      }
+      .section {
+        padding: 26px 0;
+      }
+      .cmd-list li {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 2px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        scroll-behavior: auto !important;
+        transition: none !important;
+        animation: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#main">RustInLuau <span class="brand-ver">rsluau 0.2.0</span></a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#preview">Code Preview</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#cli">CLI</a>
+        <a href="https://github.com/nguyenngotanhoang/RustInLuau-RIL-/releases/tag/v0.2.0">Release v0.2.0</a>
+        <button type="button" class="btn btn-compact" id="theme-toggle" aria-pressed="false">Dark theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <section class="intro" aria-labelledby="page-title">
+      <h1 id="page-title">RustInLuau (rsluau v0.2.0)</h1>
+      <p>
+        A standalone compiler written in Rust that compiles Rust-style <code>.rsluau</code> files into readable
+        <code>--!strict</code> <code>--!native</code> Luau with zero external runtime dependencies. Every snippet and
+        number below is verbatim output from <code>rsluau 0.2.0</code> and <code>luau --codegen</code>.
+      </p>
+      <div class="intro-actions">
+        <a class="btn btn-primary" href="https://github.com/nguyenngotanhoang/RustInLuau-RIL-/releases/tag/v0.2.0">Download v0.2.0</a>
+        <a class="btn" href="https://github.com/nguyenngotanhoang/RustInLuau-RIL-/blob/main/benchmarks/BENCHMARKS.md">Benchmark proof</a>
+        <a class="btn" href="https://github.com/nguyenngotanhoang/RustInLuau-RIL-/blob/main/Usage.md">Read Usage.md</a>
+        <a class="btn" href="https://github.com/nguyenngotanhoang/RustInLuau-RIL-">View source</a>
+      </div>
+    </section>
+
+    <section id="preview" class="section" aria-labelledby="preview-heading">
+      <div class="section-head">
+        <h2 id="preview-heading">Compiler output preview</h2>
+        <p class="section-note">Verbatim <code>rsluau 0.2.0 -O2</code> output. No hand edits.</p>
+      </div>
+
+      <noscript>
+        <div class="noscript-box">
+          JavaScript is disabled, so tab switching is inactive. The default example is rendered below; browse all
+          sources in <a href="https://github.com/nguyenngotanhoang/RustInLuau-RIL-/tree/main/examples">examples/</a>
+          and compiled benchmark outputs in
+          <a href="https://github.com/nguyenngotanhoang/RustInLuau-RIL-/blob/main/benchmarks/BENCHMARKS.md">benchmarks/BENCHMARKS.md</a>.
+        </div>
+      </noscript>
+
+      <div class="workbench-controls">
+        <div class="tablist" role="tablist" aria-label="Code examples">
+          <button type="button" class="tab-btn" role="tab" id="tab-ecs-iterators" aria-selected="true" aria-controls="code-workbench" tabindex="0" data-example="ecs-iterators">ECS &amp; Iterators</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-bench-particles" aria-selected="false" aria-controls="code-workbench" tabindex="-1" data-example="bench-particles">Benchmark: 20k Particles</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-raii-drop" aria-selected="false" aria-controls="code-workbench" tabindex="-1" data-example="raii-drop">RAII Drop</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-enums-match" aria-selected="false" aria-controls="code-workbench" tabindex="-1" data-example="enums-match">Enums, Match &amp; ?</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-traits-generics" aria-selected="false" aria-controls="code-workbench" tabindex="-1" data-example="traits-generics">Traits &amp; Generics</button>
+          <button type="button" class="tab-btn" role="tab" id="tab-roblox-ui" aria-selected="false" aria-controls="code-workbench" tabindex="-1" data-example="roblox-ui">Roblox UI Kit</button>
+        </div>
+        <div class="mode-switch" role="group" aria-label="Output format">
+          <button type="button" class="mode-btn" id="mode-annotated" aria-pressed="true" data-mode="annotated">-O2 --annotate</button>
+          <button type="button" class="mode-btn" id="mode-minified" aria-pressed="false" data-mode="minified">-O2 --minify</button>
+        </div>
+      </div>
+
+      <div id="code-workbench" role="tabpanel" aria-labelledby="tab-ecs-iterators">
+        <div class="meta-bar">
+          <p class="meta-summary" id="meta-summary">Packed BufferVec struct with loop buffer/stride hoisting plus a zero-allocation fused iterator chain.</p>
+          <p class="meta-tags" id="meta-tags">safety=strict | Standalone Luau CLI (luau-analyze: 0 errors, 0 warnings)</p>
+        </div>
+
+        <div class="code-grid">
+          <div class="code-pane">
+            <div class="pane-head">
+              <span class="pane-title" id="src-title">examples/03_packed_ecs_and_iterators.rsluau</span>
+              <div class="pane-meta">
+                <span id="src-size">70 lines, 1859 B</span>
+                <button type="button" class="btn btn-compact" id="copy-src">Copy .rsluau</button>
+              </div>
+            </div>
+            <pre><code id="src-code">// Example 3: #[packed] Native Buffer Structs + BufferVec&lt;T&gt; ECS Simulation + Zero-Cost Iterators
+#![safety(ergonomic)]
+
+#[packed]
+#[derive(Copy, Clone, Debug)]
+struct Particle {
+    x: f32,
+    y: f32,
+    z: f32,
+    vx: f32,
+    vy: f32,
+    vz: f32,
+    life: f32,
+    active: u8,
+}
+
+fn main() {
+    let n: usize = 1000;
+    let mut particles: BufferVec&lt;Particle&gt; = BufferVec::with_capacity(n);
+
+    for i in 0..n {
+        let fi = i as f32;
+        particles.push(Particle {
+            x: fi * 0.1,
+            y: 10.0,
+            z: 0.0,
+            vx: 1.5,
+            vy: -0.5,
+            vz: 0.25,
+            life: 5.0,
+            active: 1,
+        });
+    }
+
+    // In-place contiguous Luau buffer updates — ZERO table allocations!
+    let dt: f32 = 0.016;
+    for _step in 0..60 {
+        for i in 0..particles.len() {
+            if particles[i].active == 1 {
+                particles[i].x += particles[i].vx * dt;
+                particles[i].y += particles[i].vy * dt;
+                particles[i].z += particles[i].vz * dt;
+                particles[i].life -= dt;
+                if particles[i].life &lt;= 0.0 {
+                    particles[i].active = 0;
+                }
+            }
+        }
+    }
+
+    println!(
+        &quot;Particle[0] after 60 steps: x={:.3}, y={:.3}, life={:.3}&quot;,
+        particles[0].x, particles[0].y, particles[0].life
+    );
+
+    // Zero-cost fused iterator pipeline -&gt; compiles to 1 flat native Luau loop!
+    let even_sq_sum: i32 = (1..=100)
+        .filter(|x| x % 2 == 0)
+        .map(|x| x * x)
+        .sum();
+    println!(&quot;Fused sum of even squares 1..=100 = {}&quot;, even_sq_sum);
+
+    let nums = vec![3, 10, 7, 22, 15, 8];
+    let doubled_big: Vec&lt;i32&gt; = nums
+        .iter()
+        .filter(|n| n &gt;= 10)
+        .map(|n| n * 2)
+        .collect();
+    println!(&quot;Doubled &gt;= 10: {:?}&quot;, doubled_big);
+}
+</code></pre>
+          </div>
+
+          <div class="code-pane code-pane-out">
+            <div class="pane-head">
+              <span class="pane-title" id="out-title">03_packed_ecs_and_iterators.luau</span>
+              <div class="pane-meta">
+                <span id="out-size">92 lines, 3857 B</span>
+                <button type="button" class="btn btn-compact" id="copy-out">Copy .luau</button>
+              </div>
+            </div>
+            <pre><code id="out-code">--!strict
+--!native
+--!optimize 2
+-- Generated by RustInLuau (rsluau) | safety=ergonomic | -O2
+
+export type BufferVec = { buf: buffer, len: number, cap: number, stride: number }
+local function _rs_bufvec_new(stride: number, cap: number): BufferVec
+	local c = if cap &gt; 0 then cap else 16
+	return { buf = buffer.create(c * stride), len = 0, cap = c, stride = stride }
+end
+local function _rs_bufvec_grow(bv: BufferVec)
+	local newCap = bv.cap * 2
+	local newBuf = buffer.create(newCap * bv.stride)
+	buffer.copy(newBuf, 0, bv.buf, 0, bv.len * bv.stride)
+	bv.buf = newBuf
+	bv.cap = newCap
+end
+
+local function _rs_to_str(v: any): string
+	if type(v) == &quot;table&quot; then
+		if v._tag == &quot;Some&quot; then return &quot;Some(&quot; .. _rs_to_str(v._0) .. &quot;)&quot; end
+		if v._tag == &quot;None&quot; then return &quot;None&quot; end
+		if v._tag == &quot;Ok&quot; then return &quot;Ok(&quot; .. _rs_to_str(v._0) .. &quot;)&quot; end
+		if v._tag == &quot;Err&quot; then return &quot;Err(&quot; .. _rs_to_str(v._0) .. &quot;)&quot; end
+		local parts: { string } = {}
+		if #v &gt; 0 then
+			for i = 1, #v do table.insert(parts, _rs_to_str(v[i])) end
+			return &quot;[&quot; .. table.concat(parts, &quot;, &quot;) .. &quot;]&quot;
+		end
+		for k, val in v do table.insert(parts, tostring(k) .. &quot;: &quot; .. _rs_to_str(val)) end
+		return &quot;{ &quot; .. table.concat(parts, &quot;, &quot;) .. &quot; }&quot;
+	end
+	return tostring(v)
+end
+
+-- [rsluau] #[packed] struct Particle (stride=32B, align=4B): x@0, y@4, z@8, vx@12, vy@16, vz@20, life@24, active@28
+export type Particle = buffer
+
+local function main()
+	local n: number = 1000
+	local particles: BufferVec = _rs_bufvec_new(32, n)
+	for i = 0, n - 1 do
+		local fi: number = i
+		if particles.len &gt;= particles.cap then _rs_bufvec_grow(particles) end
+		local _off_1: number = particles.len * 32
+		buffer.writef32(particles.buf, _off_1, fi * 0.1)
+		buffer.writef32(particles.buf, _off_1 + 4, 10.0)
+		buffer.writef32(particles.buf, _off_1 + 8, 0.0)
+		buffer.writef32(particles.buf, _off_1 + 12, 1.5)
+		buffer.writef32(particles.buf, _off_1 + 16, -0.5)
+		buffer.writef32(particles.buf, _off_1 + 20, 0.25)
+		buffer.writef32(particles.buf, _off_1 + 24, 5.0)
+		buffer.writeu8(particles.buf, _off_1 + 28, 1)
+		particles.len += 1
+	end
+	local dt: number = 0.016
+	for _step = 0, 59 do
+		-- [rsluau] hoisted BufferVec pointer &amp; stride offset
+		local _particles_buf: buffer = particles.buf
+		for i = 0, particles.len - 1 do
+			local _i_off: number = i * 32
+			if buffer.readu8(_particles_buf, _i_off + 28) == 1 then
+				buffer.writef32(_particles_buf, _i_off, buffer.readf32(_particles_buf, _i_off) + buffer.readf32(_particles_buf, _i_off + 12) * dt)
+				buffer.writef32(_particles_buf, _i_off + 4, buffer.readf32(_particles_buf, _i_off + 4) + buffer.readf32(_particles_buf, _i_off + 16) * dt)
+				buffer.writef32(_particles_buf, _i_off + 8, buffer.readf32(_particles_buf, _i_off + 8) + buffer.readf32(_particles_buf, _i_off + 20) * dt)
+				buffer.writef32(_particles_buf, _i_off + 24, buffer.readf32(_particles_buf, _i_off + 24) - dt)
+				if buffer.readf32(_particles_buf, _i_off + 24) &lt;= 0.0 then
+					buffer.writeu8(_particles_buf, _i_off + 28, 0)
+				end
+			end
+		end
+	end
+	print(string.format(&quot;Particle[0] after 60 steps: x=%.3f, y=%.3f, life=%.3f&quot;, buffer.readf32(particles.buf, 0), buffer.readf32(particles.buf, 4), buffer.readf32(particles.buf, 24)))
+	-- [rsluau] zero-cost fused iterator (1 flat loop, 0 closures/tables)
+	local even_sq_sum: number = 0
+	for _it_2 = 1, 100 do
+		if _it_2 % 2 ~= 0 then continue end
+		even_sq_sum += _it_2 * _it_2
+	end
+	print(string.format(&quot;Fused sum of even squares 1..=100 = %s&quot;, tostring(even_sq_sum)))
+	local nums: { number } = { 3, 10, 7, 22, 15, 8 }
+	-- [rsluau] zero-cost fused iterator (1 flat loop, 0 closures/tables)
+	local doubled_big: { number } = {}
+	for _i_4 = 1, #nums do
+		local _it_3 = nums[_i_4]
+		if _it_3 &lt; 10 then continue end
+		table.insert(doubled_big, _it_3 * 2)
+	end
+	print(string.format(&quot;Doubled &gt;= 10: %s&quot;, _rs_to_str(doubled_big)))
+end
+
+main()
+</code></pre>
+          </div>
+        </div>
+        <p class="status-line" id="copy-status" role="status" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <section id="benchmarks" class="section" aria-labelledby="benchmarks-heading">
+      <div class="section-head">
+        <h2 id="benchmarks-heading">Verified benchmarks</h2>
+        <p class="section-note">
+          3 consecutive runs on Android 15 <code>aarch64</code> with <code>rsluau 0.2.0</code> and <code>luau --codegen</code>.
+          Full logs and SHA-256 hashes in
+          <a href="https://github.com/nguyenngotanhoang/RustInLuau-RIL-/blob/main/benchmarks/BENCHMARKS.md">benchmarks/BENCHMARKS.md</a>.
+        </p>
+      </div>
+
+      <div class="bench-grid">
+        <div class="bench-block">
+          <h3>1. 20,000 Particles x 100 physics steps (2,000,000 updates)</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Implementation</th>
+                  <th scope="col" class="num">Run 1</th>
+                  <th scope="col" class="num">Run 2</th>
+                  <th scope="col" class="num">Run 3</th>
+                  <th scope="col" class="num">Median</th>
+                  <th scope="col" class="num">Heap (gcinfo)</th>
+                  <th scope="col" class="num">Checksum</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Luau tables (<code>luau</code> VM, <code>-O2</code>)</td>
+                  <td class="num">365.59 ms</td>
+                  <td class="num">455.04 ms</td>
+                  <td class="num">454.52 ms</td>
+                  <td class="num">454.52 ms</td>
+                  <td class="num">~6304 KB</td>
+                  <td class="num">10.800</td>
+                </tr>
+                <tr>
+                  <td>Luau tables (<code>luau --codegen</code>, <code>--!native -O2</code>)</td>
+                  <td class="num">272.12 ms</td>
+                  <td class="num">227.33 ms</td>
+                  <td class="num">241.43 ms</td>
+                  <td class="num">241.43 ms</td>
+                  <td class="num">~6304 KB</td>
+                  <td class="num">10.800</td>
+                </tr>
+                <tr class="row-highlight">
+                  <td><code>rsluau -O2</code> (<code>#[packed]</code> + loop hoist, <code>--codegen</code>)</td>
+                  <td class="num">58.73 ms</td>
+                  <td class="num">66.27 ms</td>
+                  <td class="num">60.00 ms</td>
+                  <td class="num">60.00 ms</td>
+                  <td class="num">~682 KB</td>
+                  <td class="num">10.800</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="bench-block">
+          <h3>2. Functional pipeline (5 x 200,000 items: filter -&gt; map -&gt; sum)</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Implementation</th>
+                  <th scope="col" class="num">Run 1</th>
+                  <th scope="col" class="num">Run 2</th>
+                  <th scope="col" class="num">Run 3</th>
+                  <th scope="col" class="num">Median</th>
+                  <th scope="col" class="num">Heap (gcinfo)</th>
+                  <th scope="col" class="num">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Luau functional (<code>filter</code>/<code>map</code>/<code>sum</code>, <code>--codegen</code>)</td>
+                  <td class="num">145.03 ms</td>
+                  <td class="num">140.19 ms</td>
+                  <td class="num">133.85 ms</td>
+                  <td class="num">140.19 ms</td>
+                  <td class="num">~10402-11964 KB</td>
+                  <td class="num">12500125000</td>
+                </tr>
+                <tr class="row-highlight">
+                  <td><code>rsluau -O2</code> (fused numeric loop, <code>--codegen</code>)</td>
+                  <td class="num">7.79 ms</td>
+                  <td class="num">14.23 ms</td>
+                  <td class="num">6.70 ms</td>
+                  <td class="num">7.79 ms</td>
+                  <td class="num">~54 KB</td>
+                  <td class="num">12500125000</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="repro-bar">
+        <div>
+          <strong>Verify locally:</strong>
+          <code id="repro-cmd">git clone https://github.com/nguyenngotanhoang/RustInLuau-RIL-.git &amp;&amp; cd RustInLuau-RIL- &amp;&amp; bash benchmarks/run_benchmarks.sh</code>
+        </div>
+        <button type="button" class="btn btn-compact" id="copy-repro">Copy command</button>
+      </div>
+      <p class="status-line" id="repro-status" role="status" aria-live="polite"></p>
+
+      <ul class="caveat-list">
+        <li>On x86_64 (Ubuntu 24.04), Benchmark 1 measured 20.37 ms vs 49.02 ms native tables (99.77 ms VM), and Benchmark 2 measured 3.14 ms vs 45.66 ms.</li>
+        <li>Hand-written <code>buffer</code> Luau and manual <code>for</code> loops achieve the same runtime speed; <code>rsluau</code> generates that code automatically from typed structs and iterator chains.</li>
+        <li>Engine-bound Roblox calls (<code>Instance.new</code>, rendering, physics raycasts, network ping) are unaffected; gains apply to CPU-heavy simulation, ECS loops, math kernels, and GC pressure.</li>
+      </ul>
+    </section>
+
+    <section id="cli" class="section" aria-labelledby="cli-heading">
+      <div class="section-head">
+        <h2 id="cli-heading">Quickstart &amp; CLI</h2>
+        <p class="section-note">Full flags and Roblox Rojo workflow are documented in <a href="https://github.com/nguyenngotanhoang/RustInLuau-RIL-/blob/main/Usage.md">Usage.md</a>.</p>
+      </div>
+
+      <div class="cli-grid">
+        <div class="cmd-box">
+          <div class="pane-head">
+            <span class="pane-title">Build &amp; inspect</span>
+            <button type="button" class="btn btn-compact" id="copy-quickstart">Copy commands</button>
+          </div>
+          <pre><code id="quickstart-code">git clone https://github.com/nguyenngotanhoang/RustInLuau-RIL-.git
+cd RustInLuau-RIL-
+cargo build --release
+./target/release/rsluau inspect examples/03_packed_ecs_and_iterators.rsluau -O2 --annotate
+./target/release/rsluau check examples/03_packed_ecs_and_iterators.rsluau --all-modes
+bash benchmarks/run_benchmarks.sh</code></pre>
+        </div>
+
+        <div>
+          <ul class="cmd-list">
+            <li><code>rsluau build</code><span>Compile a file or directory to <code>.luau</code> (supports <code>--rojo</code>, <code>-O2</code>, <code>--minify</code>, <code>--annotate</code>).</span></li>
+            <li><code>rsluau run</code><span>Compile and execute immediately via <code>luau --codegen</code>.</span></li>
+            <li><code>rsluau inspect</code><span>Print generated Luau with pass metrics (<code>--stats</code>, <code>--annotate</code>).</span></li>
+            <li><code>rsluau check</code><span>Type-check and borrow-check without emitting files (<code>--all-modes</code> tests easy/ergonomic/strict).</span></li>
+            <li><code>rsluau watch</code><span>Rebuild automatically on file changes for Roblox Rojo sync.</span></li>
+            <li><code>rsluau bench</code><span>Compare VM vs native <code>--codegen</code> execution times on a single file.</span></li>
+            <li><code>rsluau init</code><span>Scaffold a starter project (<code>--template=cli|roblox|ecs</code>).</span></li>
+            <li><code>rsluau explain</code><span>Show error code diagnostics and fixes (<code>rsluau explain --list</code>).</span></li>
+          </ul>
+          <p class="status-line" id="quickstart-status" role="status" aria-live="polite"></p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <span>RustInLuau (rsluau 0.2.0) &middot; Apache-2.0 License</span>
+      <div class="footer-links">
+        <a href="https://github.com/nguyenngotanhoang/RustInLuau-RIL-">Repository</a>
+        <a href="https://github.com/nguyenngotanhoang/RustInLuau-RIL-/releases/tag/v0.2.0">Release v0.2.0</a>
+        <a href="https://github.com/nguyenngotanhoang/RustInLuau-RIL-/blob/main/benchmarks/BENCHMARKS.md">BENCHMARKS.md</a>
+        <a href="https://github.com/nguyenngotanhoang/RustInLuau-RIL-/blob/main/Usage.md">Usage.md</a>
+      </div>
+    </div>
+  </footer>
+
+  <script id="rsluau-examples-data" type="application/json">[{"id": "ecs-iterators", "label": "ECS & Iterators", "file": "examples/03_packed_ecs_and_iterators.rsluau", "outFile": "03_packed_ecs_and_iterators.luau", "safety": "strict", "target": "Standalone Luau CLI (luau-analyze: 0 errors, 0 warnings)", "summary": "Packed BufferVec struct with loop buffer/stride hoisting plus a zero-allocation fused iterator chain.", "src": "// Example 3: #[packed] Native Buffer Structs + BufferVec<T> ECS Simulation + Zero-Cost Iterators\n#![safety(ergonomic)]\n\n#[packed]\n#[derive(Copy, Clone, Debug)]\nstruct Particle {\n    x: f32,\n    y: f32,\n    z: f32,\n    vx: f32,\n    vy: f32,\n    vz: f32,\n    life: f32,\n    active: u8,\n}\n\nfn main() {\n    let n: usize = 1000;\n    let mut particles: BufferVec<Particle> = BufferVec::with_capacity(n);\n\n    for i in 0..n {\n        let fi = i as f32;\n        particles.push(Particle {\n            x: fi * 0.1,\n            y: 10.0,\n            z: 0.0,\n            vx: 1.5,\n            vy: -0.5,\n            vz: 0.25,\n            life: 5.0,\n            active: 1,\n        });\n    }\n\n    // In-place contiguous Luau buffer updates — ZERO table allocations!\n    let dt: f32 = 0.016;\n    for _step in 0..60 {\n        for i in 0..particles.len() {\n            if particles[i].active == 1 {\n                particles[i].x += particles[i].vx * dt;\n                particles[i].y += particles[i].vy * dt;\n                particles[i].z += particles[i].vz * dt;\n                particles[i].life -= dt;\n                if particles[i].life <= 0.0 {\n                    particles[i].active = 0;\n                }\n            }\n        }\n    }\n\n    println!(\n        \"Particle[0] after 60 steps: x={:.3}, y={:.3}, life={:.3}\",\n        particles[0].x, particles[0].y, particles[0].life\n    );\n\n    // Zero-cost fused iterator pipeline -> compiles to 1 flat native Luau loop!\n    let even_sq_sum: i32 = (1..=100)\n        .filter(|x| x % 2 == 0)\n        .map(|x| x * x)\n        .sum();\n    println!(\"Fused sum of even squares 1..=100 = {}\", even_sq_sum);\n\n    let nums = vec![3, 10, 7, 22, 15, 8];\n    let doubled_big: Vec<i32> = nums\n        .iter()\n        .filter(|n| n >= 10)\n        .map(|n| n * 2)\n        .collect();\n    println!(\"Doubled >= 10: {:?}\", doubled_big);\n}\n", "annotated": "--!strict\n--!native\n--!optimize 2\n-- Generated by RustInLuau (rsluau) | safety=ergonomic | -O2\n\nexport type BufferVec = { buf: buffer, len: number, cap: number, stride: number }\nlocal function _rs_bufvec_new(stride: number, cap: number): BufferVec\n\tlocal c = if cap > 0 then cap else 16\n\treturn { buf = buffer.create(c * stride), len = 0, cap = c, stride = stride }\nend\nlocal function _rs_bufvec_grow(bv: BufferVec)\n\tlocal newCap = bv.cap * 2\n\tlocal newBuf = buffer.create(newCap * bv.stride)\n\tbuffer.copy(newBuf, 0, bv.buf, 0, bv.len * bv.stride)\n\tbv.buf = newBuf\n\tbv.cap = newCap\nend\n\nlocal function _rs_to_str(v: any): string\n\tif type(v) == \"table\" then\n\t\tif v._tag == \"Some\" then return \"Some(\" .. _rs_to_str(v._0) .. \")\" end\n\t\tif v._tag == \"None\" then return \"None\" end\n\t\tif v._tag == \"Ok\" then return \"Ok(\" .. _rs_to_str(v._0) .. \")\" end\n\t\tif v._tag == \"Err\" then return \"Err(\" .. _rs_to_str(v._0) .. \")\" end\n\t\tlocal parts: { string } = {}\n\t\tif #v > 0 then\n\t\t\tfor i = 1, #v do table.insert(parts, _rs_to_str(v[i])) end\n\t\t\treturn \"[\" .. table.concat(parts, \", \") .. \"]\"\n\t\tend\n\t\tfor k, val in v do table.insert(parts, tostring(k) .. \": \" .. _rs_to_str(val)) end\n\t\treturn \"{ \" .. table.concat(parts, \", \") .. \" }\"\n\tend\n\treturn tostring(v)\nend\n\n-- [rsluau] #[packed] struct Particle (stride=32B, align=4B): x@0, y@4, z@8, vx@12, vy@16, vz@20, life@24, active@28\nexport type Particle = buffer\n\nlocal function main()\n\tlocal n: number = 1000\n\tlocal particles: BufferVec = _rs_bufvec_new(32, n)\n\tfor i = 0, n - 1 do\n\t\tlocal fi: number = i\n\t\tif particles.len >= particles.cap then _rs_bufvec_grow(particles) end\n\t\tlocal _off_1: number = particles.len * 32\n\t\tbuffer.writef32(particles.buf, _off_1, fi * 0.1)\n\t\tbuffer.writef32(particles.buf, _off_1 + 4, 10.0)\n\t\tbuffer.writef32(particles.buf, _off_1 + 8, 0.0)\n\t\tbuffer.writef32(particles.buf, _off_1 + 12, 1.5)\n\t\tbuffer.writef32(particles.buf, _off_1 + 16, -0.5)\n\t\tbuffer.writef32(particles.buf, _off_1 + 20, 0.25)\n\t\tbuffer.writef32(particles.buf, _off_1 + 24, 5.0)\n\t\tbuffer.writeu8(particles.buf, _off_1 + 28, 1)\n\t\tparticles.len += 1\n\tend\n\tlocal dt: number = 0.016\n\tfor _step = 0, 59 do\n\t\t-- [rsluau] hoisted BufferVec pointer & stride offset\n\t\tlocal _particles_buf: buffer = particles.buf\n\t\tfor i = 0, particles.len - 1 do\n\t\t\tlocal _i_off: number = i * 32\n\t\t\tif buffer.readu8(_particles_buf, _i_off + 28) == 1 then\n\t\t\t\tbuffer.writef32(_particles_buf, _i_off, buffer.readf32(_particles_buf, _i_off) + buffer.readf32(_particles_buf, _i_off + 12) * dt)\n\t\t\t\tbuffer.writef32(_particles_buf, _i_off + 4, buffer.readf32(_particles_buf, _i_off + 4) + buffer.readf32(_particles_buf, _i_off + 16) * dt)\n\t\t\t\tbuffer.writef32(_particles_buf, _i_off + 8, buffer.readf32(_particles_buf, _i_off + 8) + buffer.readf32(_particles_buf, _i_off + 20) * dt)\n\t\t\t\tbuffer.writef32(_particles_buf, _i_off + 24, buffer.readf32(_particles_buf, _i_off + 24) - dt)\n\t\t\t\tif buffer.readf32(_particles_buf, _i_off + 24) <= 0.0 then\n\t\t\t\t\tbuffer.writeu8(_particles_buf, _i_off + 28, 0)\n\t\t\t\tend\n\t\t\tend\n\t\tend\n\tend\n\tprint(string.format(\"Particle[0] after 60 steps: x=%.3f, y=%.3f, life=%.3f\", buffer.readf32(particles.buf, 0), buffer.readf32(particles.buf, 4), buffer.readf32(particles.buf, 24)))\n\t-- [rsluau] zero-cost fused iterator (1 flat loop, 0 closures/tables)\n\tlocal even_sq_sum: number = 0\n\tfor _it_2 = 1, 100 do\n\t\tif _it_2 % 2 ~= 0 then continue end\n\t\teven_sq_sum += _it_2 * _it_2\n\tend\n\tprint(string.format(\"Fused sum of even squares 1..=100 = %s\", tostring(even_sq_sum)))\n\tlocal nums: { number } = { 3, 10, 7, 22, 15, 8 }\n\t-- [rsluau] zero-cost fused iterator (1 flat loop, 0 closures/tables)\n\tlocal doubled_big: { number } = {}\n\tfor _i_4 = 1, #nums do\n\t\tlocal _it_3 = nums[_i_4]\n\t\tif _it_3 < 10 then continue end\n\t\ttable.insert(doubled_big, _it_3 * 2)\n\tend\n\tprint(string.format(\"Doubled >= 10: %s\", _rs_to_str(doubled_big)))\nend\n\nmain()\n", "minified": "--!strict\n--!native\n--!optimize 2\nexport type BufferVec = { buf: buffer, len: number, cap: number, stride: number }\nlocal function _rs_bufvec_new(stride: number, cap: number): BufferVec\nlocal c = if cap > 0 then cap else 16\nreturn { buf = buffer.create(c * stride), len = 0, cap = c, stride = stride }\nend\nlocal function _rs_bufvec_grow(bv: BufferVec)\nlocal newCap = bv.cap * 2\nlocal newBuf = buffer.create(newCap * bv.stride)\nbuffer.copy(newBuf, 0, bv.buf, 0, bv.len * bv.stride)\nbv.buf = newBuf\nbv.cap = newCap\nend\nlocal function _rs_to_str(v: any): string\nif type(v) == \"table\" then\nif v._tag == \"Some\" then return \"Some(\" .. _rs_to_str(v._0) .. \")\" end\nif v._tag == \"None\" then return \"None\" end\nif v._tag == \"Ok\" then return \"Ok(\" .. _rs_to_str(v._0) .. \")\" end\nif v._tag == \"Err\" then return \"Err(\" .. _rs_to_str(v._0) .. \")\" end\nlocal parts: { string } = {}\nif #v > 0 then\nfor i = 1, #v do table.insert(parts, _rs_to_str(v[i])) end\nreturn \"[\" .. table.concat(parts, \", \") .. \"]\"\nend\nfor k, val in v do table.insert(parts, tostring(k) .. \": \" .. _rs_to_str(val)) end\nreturn \"{ \" .. table.concat(parts, \", \") .. \" }\"\nend\nreturn tostring(v)\nend\nexport type Particle = buffer\nlocal function main()\nlocal n: number = 1000\nlocal particles: BufferVec = _rs_bufvec_new(32, n)\nfor i = 0, n - 1 do\nlocal fi: number = i\nif particles.len >= particles.cap then _rs_bufvec_grow(particles) end\nlocal _off_1: number = particles.len * 32\nbuffer.writef32(particles.buf, _off_1, fi * 0.1)\nbuffer.writef32(particles.buf, _off_1 + 4, 10.0)\nbuffer.writef32(particles.buf, _off_1 + 8, 0.0)\nbuffer.writef32(particles.buf, _off_1 + 12, 1.5)\nbuffer.writef32(particles.buf, _off_1 + 16, -0.5)\nbuffer.writef32(particles.buf, _off_1 + 20, 0.25)\nbuffer.writef32(particles.buf, _off_1 + 24, 5.0)\nbuffer.writeu8(particles.buf, _off_1 + 28, 1)\nparticles.len += 1\nend\nlocal dt: number = 0.016\nfor _step = 0, 59 do\nlocal _particles_buf: buffer = particles.buf\nfor i = 0, particles.len - 1 do\nlocal _i_off: number = i * 32\nif buffer.readu8(_particles_buf, _i_off + 28) == 1 then\nbuffer.writef32(_particles_buf, _i_off, buffer.readf32(_particles_buf, _i_off) + buffer.readf32(_particles_buf, _i_off + 12) * dt)\nbuffer.writef32(_particles_buf, _i_off + 4, buffer.readf32(_particles_buf, _i_off + 4) + buffer.readf32(_particles_buf, _i_off + 16) * dt)\nbuffer.writef32(_particles_buf, _i_off + 8, buffer.readf32(_particles_buf, _i_off + 8) + buffer.readf32(_particles_buf, _i_off + 20) * dt)\nbuffer.writef32(_particles_buf, _i_off + 24, buffer.readf32(_particles_buf, _i_off + 24) - dt)\nif buffer.readf32(_particles_buf, _i_off + 24) <= 0.0 then\nbuffer.writeu8(_particles_buf, _i_off + 28, 0)\nend\nend\nend\nend\nprint(string.format(\"Particle[0] after 60 steps: x=%.3f, y=%.3f, life=%.3f\", buffer.readf32(particles.buf, 0), buffer.readf32(particles.buf, 4), buffer.readf32(particles.buf, 24)))\nlocal even_sq_sum: number = 0\nfor _it_2 = 1, 100 do\nif _it_2 % 2 ~= 0 then continue end\neven_sq_sum += _it_2 * _it_2\nend\nprint(string.format(\"Fused sum of even squares 1..=100 = %s\", tostring(even_sq_sum)))\nlocal nums: { number } = { 3, 10, 7, 22, 15, 8 }\nlocal doubled_big: { number } = {}\nfor _i_4 = 1, #nums do\nlocal _it_3 = nums[_i_4]\nif _it_3 < 10 then continue end\ntable.insert(doubled_big, _it_3 * 2)\nend\nprint(string.format(\"Doubled >= 10: %s\", _rs_to_str(doubled_big)))\nend\nmain()\n"}, {"id": "bench-particles", "label": "Benchmark: 20k Particles", "file": "benchmarks/run_benchmarks.sh (ecs_rsluau.rsluau)", "outFile": "ecs_rsluau.luau", "safety": "strict", "target": "Standalone Luau CLI (luau-analyze: 0 errors, 0 warnings)", "summary": "Exact Benchmark 1 source compiled to flat buffer.readf32/writef32 updates (60 ms median vs 241 ms native tables on ARM64).", "src": "#![safety(strict)]\n\nextern \"luau\" {\n    #[luau(global = \"os.clock\")]\n    fn clock() -> f64;\n    #[luau(global = \"gcinfo\")]\n    fn mem_kb() -> f64;\n}\n\n#[packed]\n#[derive(Copy, Clone)]\nstruct Particle {\n    x: f32,\n    y: f32,\n    z: f32,\n    vx: f32,\n    vy: f32,\n    vz: f32,\n    life: f32,\n    active: u8,\n}\n\nfn main() {\n    let n: usize = 20000;\n    let t0 = clock();\n    let mut particles: BufferVec<Particle> = BufferVec::with_capacity(n);\n    for i in 0..n {\n        let fi = i as f32;\n        particles.push(Particle {\n            x: fi * 0.01,\n            y: 10.0,\n            z: 0.0,\n            vx: 1.5,\n            vy: -0.5,\n            vz: 0.25,\n            life: 10.0,\n            active: 1,\n        });\n    }\n    let dt: f32 = 0.016;\n    for _step in 0..100 {\n        for i in 0..particles.len() {\n            if particles[i].active == 1 {\n                particles[i].x += particles[i].vx * dt;\n                particles[i].y += particles[i].vy * dt;\n                particles[i].z += particles[i].vz * dt;\n                particles[i].life -= dt;\n            }\n        }\n    }\n    let dt_ms = (clock() - t0) * 1000.0;\n    let kb = mem_kb();\n    println!(\"rsluau -O2 #[packed]+hoist : {:>7.2} ms | heap ~{:.0} KB | checksum={:.3}\", dt_ms, kb, particles[0].x + particles[19999].life);\n}\n", "annotated": "--!strict\n--!native\n--!optimize 2\n-- Generated by RustInLuau (rsluau) | safety=strict | -O2\n\nexport type BufferVec = { buf: buffer, len: number, cap: number, stride: number }\nlocal function _rs_bufvec_new(stride: number, cap: number): BufferVec\n\tlocal c = if cap > 0 then cap else 16\n\treturn { buf = buffer.create(c * stride), len = 0, cap = c, stride = stride }\nend\nlocal function _rs_bufvec_grow(bv: BufferVec)\n\tlocal newCap = bv.cap * 2\n\tlocal newBuf = buffer.create(newCap * bv.stride)\n\tbuffer.copy(newBuf, 0, bv.buf, 0, bv.len * bv.stride)\n\tbv.buf = newBuf\n\tbv.cap = newCap\nend\n\n-- [rsluau] #[packed] struct Particle (stride=32B, align=4B): x@0, y@4, z@8, vx@12, vy@16, vz@20, life@24, active@28\nexport type Particle = buffer\n\nlocal function main()\n\tlocal n: number = 20000\n\tlocal t0: number = os.clock()\n\tlocal particles: BufferVec = _rs_bufvec_new(32, n)\n\tfor i = 0, n - 1 do\n\t\tlocal fi: number = i\n\t\tif particles.len >= particles.cap then _rs_bufvec_grow(particles) end\n\t\tlocal _off_1: number = particles.len * 32\n\t\tbuffer.writef32(particles.buf, _off_1, fi * 0.01)\n\t\tbuffer.writef32(particles.buf, _off_1 + 4, 10.0)\n\t\tbuffer.writef32(particles.buf, _off_1 + 8, 0.0)\n\t\tbuffer.writef32(particles.buf, _off_1 + 12, 1.5)\n\t\tbuffer.writef32(particles.buf, _off_1 + 16, -0.5)\n\t\tbuffer.writef32(particles.buf, _off_1 + 20, 0.25)\n\t\tbuffer.writef32(particles.buf, _off_1 + 24, 10.0)\n\t\tbuffer.writeu8(particles.buf, _off_1 + 28, 1)\n\t\tparticles.len += 1\n\tend\n\tlocal dt: number = 0.016\n\tfor _step = 0, 99 do\n\t\t-- [rsluau] hoisted BufferVec pointer & stride offset\n\t\tlocal _particles_buf: buffer = particles.buf\n\t\tfor i = 0, particles.len - 1 do\n\t\t\tlocal _i_off: number = i * 32\n\t\t\tif buffer.readu8(_particles_buf, _i_off + 28) == 1 then\n\t\t\t\tbuffer.writef32(_particles_buf, _i_off, buffer.readf32(_particles_buf, _i_off) + buffer.readf32(_particles_buf, _i_off + 12) * dt)\n\t\t\t\tbuffer.writef32(_particles_buf, _i_off + 4, buffer.readf32(_particles_buf, _i_off + 4) + buffer.readf32(_particles_buf, _i_off + 16) * dt)\n\t\t\t\tbuffer.writef32(_particles_buf, _i_off + 8, buffer.readf32(_particles_buf, _i_off + 8) + buffer.readf32(_particles_buf, _i_off + 20) * dt)\n\t\t\t\tbuffer.writef32(_particles_buf, _i_off + 24, buffer.readf32(_particles_buf, _i_off + 24) - dt)\n\t\t\tend\n\t\tend\n\tend\n\tlocal dt_ms: number = (os.clock() - t0) * 1000.0\n\tlocal kb: number = gcinfo()\n\tprint(string.format(\"rsluau -O2 #[packed]+hoist : %7.2f ms | heap ~%.0f KB | checksum=%.3f\", dt_ms, kb, buffer.readf32(particles.buf, 0) + buffer.readf32(particles.buf, 639992)))\nend\n\nmain()\n", "minified": "--!strict\n--!native\n--!optimize 2\nexport type BufferVec = { buf: buffer, len: number, cap: number, stride: number }\nlocal function _rs_bufvec_new(stride: number, cap: number): BufferVec\nlocal c = if cap > 0 then cap else 16\nreturn { buf = buffer.create(c * stride), len = 0, cap = c, stride = stride }\nend\nlocal function _rs_bufvec_grow(bv: BufferVec)\nlocal newCap = bv.cap * 2\nlocal newBuf = buffer.create(newCap * bv.stride)\nbuffer.copy(newBuf, 0, bv.buf, 0, bv.len * bv.stride)\nbv.buf = newBuf\nbv.cap = newCap\nend\nexport type Particle = buffer\nlocal function main()\nlocal n: number = 20000\nlocal t0: number = os.clock()\nlocal particles: BufferVec = _rs_bufvec_new(32, n)\nfor i = 0, n - 1 do\nlocal fi: number = i\nif particles.len >= particles.cap then _rs_bufvec_grow(particles) end\nlocal _off_1: number = particles.len * 32\nbuffer.writef32(particles.buf, _off_1, fi * 0.01)\nbuffer.writef32(particles.buf, _off_1 + 4, 10.0)\nbuffer.writef32(particles.buf, _off_1 + 8, 0.0)\nbuffer.writef32(particles.buf, _off_1 + 12, 1.5)\nbuffer.writef32(particles.buf, _off_1 + 16, -0.5)\nbuffer.writef32(particles.buf, _off_1 + 20, 0.25)\nbuffer.writef32(particles.buf, _off_1 + 24, 10.0)\nbuffer.writeu8(particles.buf, _off_1 + 28, 1)\nparticles.len += 1\nend\nlocal dt: number = 0.016\nfor _step = 0, 99 do\nlocal _particles_buf: buffer = particles.buf\nfor i = 0, particles.len - 1 do\nlocal _i_off: number = i * 32\nif buffer.readu8(_particles_buf, _i_off + 28) == 1 then\nbuffer.writef32(_particles_buf, _i_off, buffer.readf32(_particles_buf, _i_off) + buffer.readf32(_particles_buf, _i_off + 12) * dt)\nbuffer.writef32(_particles_buf, _i_off + 4, buffer.readf32(_particles_buf, _i_off + 4) + buffer.readf32(_particles_buf, _i_off + 16) * dt)\nbuffer.writef32(_particles_buf, _i_off + 8, buffer.readf32(_particles_buf, _i_off + 8) + buffer.readf32(_particles_buf, _i_off + 20) * dt)\nbuffer.writef32(_particles_buf, _i_off + 24, buffer.readf32(_particles_buf, _i_off + 24) - dt)\nend\nend\nend\nlocal dt_ms: number = (os.clock() - t0) * 1000.0\nlocal kb: number = gcinfo()\nprint(string.format(\"rsluau -O2 #[packed]+hoist : %7.2f ms | heap ~%.0f KB | checksum=%.3f\", dt_ms, kb, buffer.readf32(particles.buf, 0) + buffer.readf32(particles.buf, 639992)))\nend\nmain()\n"}, {"id": "raii-drop", "label": "RAII Drop", "file": "examples/04_raii_drop.rsluau", "outFile": "04_raii_drop.luau", "safety": "strict", "target": "Standalone Luau CLI (luau-analyze: 0 errors, 0 warnings)", "summary": "Deterministic LIFO cleanup injected at scope exits and early ? returns, avoiding forgotten manual Disconnect calls.", "src": "// Example 4: Deterministic RAII Drop Cleanup (even on early return or `?` error!)\n#![safety(strict)]\n\nstruct ScopeGuard {\n    label: String,\n}\n\nimpl Drop for ScopeGuard {\n    fn drop(&mut self) {\n        println!(\"[drop] releasing {}\", self.label);\n    }\n}\n\nfn process_job(should_fail: bool) -> Result<i32, String> {\n    let _g1 = ScopeGuard { label: \"lock_A\" };\n    let _g2 = ScopeGuard { label: \"conn_B\" };\n    if should_fail {\n        let err_res: Result<i32, String> = Err(\"network timeout\");\n        let _v = err_res?;\n    }\n    println!(\"job succeeded!\");\n    Ok(42)\n}\n\nfn main() {\n    let r1 = process_job(false);\n    println!(\"r1 = {:?}\", r1);\n    let r2 = process_job(true);\n    println!(\"r2 = {:?}\", r2);\n}\n", "annotated": "--!strict\n--!native\n--!optimize 2\n-- Generated by RustInLuau (rsluau) | safety=strict | -O2\n\nexport type Result<T, E> = { _tag: \"Ok\", _0: T } | { _tag: \"Err\", _0: E }\nlocal function _Ok<T>(v: T): { _tag: \"Ok\", _0: T }\n\treturn { _tag = \"Ok\" :: \"Ok\", _0 = v }\nend\nlocal function _Err<E>(e: E): { _tag: \"Err\", _0: E }\n\treturn { _tag = \"Err\" :: \"Err\", _0 = e }\nend\n\nlocal function _rs_to_str(v: any): string\n\tif type(v) == \"table\" then\n\t\tif v._tag == \"Some\" then return \"Some(\" .. _rs_to_str(v._0) .. \")\" end\n\t\tif v._tag == \"None\" then return \"None\" end\n\t\tif v._tag == \"Ok\" then return \"Ok(\" .. _rs_to_str(v._0) .. \")\" end\n\t\tif v._tag == \"Err\" then return \"Err(\" .. _rs_to_str(v._0) .. \")\" end\n\t\tlocal parts: { string } = {}\n\t\tif #v > 0 then\n\t\t\tfor i = 1, #v do table.insert(parts, _rs_to_str(v[i])) end\n\t\t\treturn \"[\" .. table.concat(parts, \", \") .. \"]\"\n\t\tend\n\t\tfor k, val in v do table.insert(parts, tostring(k) .. \": \" .. _rs_to_str(val)) end\n\t\treturn \"{ \" .. table.concat(parts, \", \") .. \" }\"\n\tend\n\treturn tostring(v)\nend\n\nexport type ScopeGuard = { label: string }\n\nlocal function ScopeGuard__drop(self: ScopeGuard)\n\tprint(string.format(\"[drop] releasing %s\", self.label))\nend\n\nlocal function process_job(should_fail: boolean): Result<number, string>\n\tlocal _g1: ScopeGuard = { label = \"lock_A\" }\n\tlocal _g2: ScopeGuard = { label = \"conn_B\" }\n\tif should_fail then\n\t\tlocal err_res: Result<number, string> = _Err(\"network timeout\")\n\t\tlocal _try_1 = err_res\n\t\tif _try_1._tag == \"Err\" then\n\t\t\tScopeGuard__drop(_g2)\n\t\t\tScopeGuard__drop(_g1)\n\t\t\treturn _Err(_try_1._0)\n\t\tend\n\t\tlocal _v: number = _try_1._0\n\tend\n\tprint(\"job succeeded!\")\n\tlocal _ret_2 = _Ok(42)\n\tScopeGuard__drop(_g2)\n\tScopeGuard__drop(_g1)\n\treturn _ret_2\nend\n\nlocal function main()\n\tlocal r1: Result<number, string> = process_job(false)\n\tprint(string.format(\"r1 = %s\", _rs_to_str(r1)))\n\tlocal r2: Result<number, string> = process_job(true)\n\tprint(string.format(\"r2 = %s\", _rs_to_str(r2)))\nend\n\nmain()\n", "minified": "--!strict\n--!native\n--!optimize 2\nexport type Result<T, E> = { _tag: \"Ok\", _0: T } | { _tag: \"Err\", _0: E }\nlocal function _Ok<T>(v: T): { _tag: \"Ok\", _0: T }\nreturn { _tag = \"Ok\" :: \"Ok\", _0 = v }\nend\nlocal function _Err<E>(e: E): { _tag: \"Err\", _0: E }\nreturn { _tag = \"Err\" :: \"Err\", _0 = e }\nend\nlocal function _rs_to_str(v: any): string\nif type(v) == \"table\" then\nif v._tag == \"Some\" then return \"Some(\" .. _rs_to_str(v._0) .. \")\" end\nif v._tag == \"None\" then return \"None\" end\nif v._tag == \"Ok\" then return \"Ok(\" .. _rs_to_str(v._0) .. \")\" end\nif v._tag == \"Err\" then return \"Err(\" .. _rs_to_str(v._0) .. \")\" end\nlocal parts: { string } = {}\nif #v > 0 then\nfor i = 1, #v do table.insert(parts, _rs_to_str(v[i])) end\nreturn \"[\" .. table.concat(parts, \", \") .. \"]\"\nend\nfor k, val in v do table.insert(parts, tostring(k) .. \": \" .. _rs_to_str(val)) end\nreturn \"{ \" .. table.concat(parts, \", \") .. \" }\"\nend\nreturn tostring(v)\nend\nexport type ScopeGuard = { label: string }\nlocal function ScopeGuard__drop(self: ScopeGuard)\nprint(string.format(\"[drop] releasing %s\", self.label))\nend\nlocal function process_job(should_fail: boolean): Result<number, string>\nlocal _g1: ScopeGuard = { label = \"lock_A\" }\nlocal _g2: ScopeGuard = { label = \"conn_B\" }\nif should_fail then\nlocal err_res: Result<number, string> = _Err(\"network timeout\")\nlocal _try_1 = err_res\nif _try_1._tag == \"Err\" then\nScopeGuard__drop(_g2)\nScopeGuard__drop(_g1)\nreturn _Err(_try_1._0)\nend\nlocal _v: number = _try_1._0\nend\nprint(\"job succeeded!\")\nlocal _ret_2 = _Ok(42)\nScopeGuard__drop(_g2)\nScopeGuard__drop(_g1)\nreturn _ret_2\nend\nlocal function main()\nlocal r1: Result<number, string> = process_job(false)\nprint(string.format(\"r1 = %s\", _rs_to_str(r1)))\nlocal r2: Result<number, string> = process_job(true)\nprint(string.format(\"r2 = %s\", _rs_to_str(r2)))\nend\nmain()\n"}, {"id": "enums-match", "label": "Enums, Match & ?", "file": "examples/01_enums_match_result.rsluau", "outFile": "01_enums_match_result.luau", "safety": "ergonomic", "target": "Standalone Luau CLI (luau-analyze: 0 errors, 0 warnings)", "summary": "Tagged unions, exhaustive match expressions, Option/Result, and ? error propagation with zero external runtime.", "src": "// Example 1: Enums, Pattern Matching (Exhaustive + Guards + Destructuring), Option/Result/?\n#![safety(strict)]\n\n#[derive(Debug, Clone, PartialEq)]\nenum Command {\n    Idle,\n    Move(f64, f64),\n    Attack { target: String, damage: f64 },\n}\n\nfn parse_damage(raw: String) -> Result<f64, String> {\n    let val: f64 = raw.parse()?;\n    if val < 0.0 {\n        return Err(\"damage cannot be negative\");\n    }\n    Ok(val)\n}\n\nfn describe(cmd: &Command) -> String {\n    match cmd {\n        Command::Idle => \"standing still\",\n        Command::Move(dx, dy) if *dx == 0.0 && *dy == 0.0 => \"no movement\",\n        Command::Move(dx, dy) => format!(\"moving by ({:.1}, {:.1})\", dx, dy),\n        Command::Attack { target, damage } => {\n            format!(\"attacking {} for {:.1} dmg\", target, damage)\n        }\n    }\n}\n\nfn execute_script(dmg_text: String) -> Result<String, String> {\n    let dmg = parse_damage(dmg_text)?;\n    let cmd = Command::Attack {\n        target: \"Boss\",\n        damage: dmg * 1.5,\n    };\n    Ok(describe(&cmd))\n}\n\nfn main() {\n    let c1 = Command::Idle;\n    let c2 = Command::Move(3.5, -2.0);\n    println!(\"c1 = {}\", describe(&c1));\n    println!(\"c2 = {}\", describe(&c2));\n\n    match execute_script(\"40\") {\n        Ok(msg) => println!(\"OK: {}\", msg),\n        Err(e) => println!(\"ERR: {}\", e),\n    }\n\n    match execute_script(\"not_a_number\") {\n        Ok(msg) => println!(\"OK: {}\", msg),\n        Err(e) => println!(\"ERR: {}\", e),\n    }\n}\n", "annotated": "--!strict\n--!native\n--!optimize 2\n-- Generated by RustInLuau (rsluau) | safety=strict | -O2\n\nexport type Result<T, E> = { _tag: \"Ok\", _0: T } | { _tag: \"Err\", _0: E }\nlocal function _Ok<T>(v: T): { _tag: \"Ok\", _0: T }\n\treturn { _tag = \"Ok\" :: \"Ok\", _0 = v }\nend\nlocal function _Err<E>(e: E): { _tag: \"Err\", _0: E }\n\treturn { _tag = \"Err\" :: \"Err\", _0 = e }\nend\n\nlocal function _rs_str_parse(s: string): Result<number, string>\n\tlocal n = tonumber(s)\n\tif n ~= nil then return _Ok(n) end\n\treturn _Err(\"failed to parse '\" .. s .. \"' as number\")\nend\n\nexport type Command = { _tag: \"Idle\" } | { _tag: \"Move\", _0: number, _1: number } | { _tag: \"Attack\", target: string, damage: number }\n\nlocal function parse_damage(raw: string): Result<number, string>\n\tlocal _try_1 = _rs_str_parse(raw)\n\tif _try_1._tag == \"Err\" then\n\t\treturn _Err(_try_1._0)\n\tend\n\tlocal val: number = _try_1._0\n\tif val < 0.0 then\n\t\treturn _Err(\"damage cannot be negative\")\n\tend\n\treturn _Ok(val)\nend\n\nlocal function describe(cmd: Command): string\n\tlocal _match_2: string\n\tlocal _m_3 = cmd\n\tlocal _matched_4: boolean = false\n\tif not _matched_4 and (_m_3._tag == \"Idle\") then\n\t\t_matched_4 = true\n\t\t_match_2 = \"standing still\"\n\tend\n\tif not _matched_4 and (_m_3._tag == \"Move\") then\n\t\tlocal dx = _m_3._0\n\t\tlocal dy = _m_3._1\n\t\tif dx == 0.0 and dy == 0.0 then\n\t\t\t_matched_4 = true\n\t\t\t_match_2 = \"no movement\"\n\t\tend\n\tend\n\tif not _matched_4 and (_m_3._tag == \"Move\") then\n\t\tlocal dx = _m_3._0\n\t\tlocal dy = _m_3._1\n\t\t_matched_4 = true\n\t\t_match_2 = string.format(\"moving by (%.1f, %.1f)\", dx, dy)\n\tend\n\tif not _matched_4 and (_m_3._tag == \"Attack\") then\n\t\tlocal target = _m_3.target\n\t\tlocal damage = _m_3.damage\n\t\t_matched_4 = true\n\t\tdo\n\t\t\t_match_2 = string.format(\"attacking %s for %.1f dmg\", target, damage)\n\t\tend\n\tend\n\treturn _match_2\nend\n\nlocal function execute_script(dmg_text: string): Result<string, string>\n\tlocal _try_5 = parse_damage(dmg_text)\n\tif _try_5._tag == \"Err\" then\n\t\treturn _Err(_try_5._0)\n\tend\n\tlocal dmg: number = _try_5._0\n\tlocal cmd: Command = { _tag = \"Attack\" :: \"Attack\", target = \"Boss\", damage = dmg * 1.5 }\n\treturn _Ok(describe(cmd))\nend\n\nlocal function main()\n\tlocal c1: Command = { _tag = \"Idle\" :: \"Idle\" }\n\tlocal c2: Command = { _tag = \"Move\" :: \"Move\", _0 = 3.5, _1 = -2.0 }\n\tprint(string.format(\"c1 = %s\", describe(c1)))\n\tprint(string.format(\"c2 = %s\", describe(c2)))\n\tlocal _m_6 = execute_script(\"40\")\n\tif _m_6._tag == \"Ok\" then\n\t\tlocal msg = _m_6._0\n\t\tprint(string.format(\"OK: %s\", msg))\n\telseif _m_6._tag == \"Err\" then\n\t\tlocal e = _m_6._0\n\t\tprint(string.format(\"ERR: %s\", e))\n\tend\n\tlocal _m_7 = execute_script(\"not_a_number\")\n\tif _m_7._tag == \"Ok\" then\n\t\tlocal msg = _m_7._0\n\t\tprint(string.format(\"OK: %s\", msg))\n\telseif _m_7._tag == \"Err\" then\n\t\tlocal e = _m_7._0\n\t\tprint(string.format(\"ERR: %s\", e))\n\tend\nend\n\nmain()\n", "minified": "--!strict\n--!native\n--!optimize 2\nexport type Result<T, E> = { _tag: \"Ok\", _0: T } | { _tag: \"Err\", _0: E }\nlocal function _Ok<T>(v: T): { _tag: \"Ok\", _0: T }\nreturn { _tag = \"Ok\" :: \"Ok\", _0 = v }\nend\nlocal function _Err<E>(e: E): { _tag: \"Err\", _0: E }\nreturn { _tag = \"Err\" :: \"Err\", _0 = e }\nend\nlocal function _rs_str_parse(s: string): Result<number, string>\nlocal n = tonumber(s)\nif n ~= nil then return _Ok(n) end\nreturn _Err(\"failed to parse '\" .. s .. \"' as number\")\nend\nexport type Command = { _tag: \"Idle\" } | { _tag: \"Move\", _0: number, _1: number } | { _tag: \"Attack\", target: string, damage: number }\nlocal function parse_damage(raw: string): Result<number, string>\nlocal _try_1 = _rs_str_parse(raw)\nif _try_1._tag == \"Err\" then\nreturn _Err(_try_1._0)\nend\nlocal val: number = _try_1._0\nif val < 0.0 then\nreturn _Err(\"damage cannot be negative\")\nend\nreturn _Ok(val)\nend\nlocal function describe(cmd: Command): string\nlocal _match_2: string\nlocal _m_3 = cmd\nlocal _matched_4: boolean = false\nif not _matched_4 and (_m_3._tag == \"Idle\") then\n_matched_4 = true\n_match_2 = \"standing still\"\nend\nif not _matched_4 and (_m_3._tag == \"Move\") then\nlocal dx = _m_3._0\nlocal dy = _m_3._1\nif dx == 0.0 and dy == 0.0 then\n_matched_4 = true\n_match_2 = \"no movement\"\nend\nend\nif not _matched_4 and (_m_3._tag == \"Move\") then\nlocal dx = _m_3._0\nlocal dy = _m_3._1\n_matched_4 = true\n_match_2 = string.format(\"moving by (%.1f, %.1f)\", dx, dy)\nend\nif not _matched_4 and (_m_3._tag == \"Attack\") then\nlocal target = _m_3.target\nlocal damage = _m_3.damage\n_matched_4 = true\ndo\n_match_2 = string.format(\"attacking %s for %.1f dmg\", target, damage)\nend\nend\nreturn _match_2\nend\nlocal function execute_script(dmg_text: string): Result<string, string>\nlocal _try_5 = parse_damage(dmg_text)\nif _try_5._tag == \"Err\" then\nreturn _Err(_try_5._0)\nend\nlocal dmg: number = _try_5._0\nlocal cmd: Command = { _tag = \"Attack\" :: \"Attack\", target = \"Boss\", damage = dmg * 1.5 }\nreturn _Ok(describe(cmd))\nend\nlocal function main()\nlocal c1: Command = { _tag = \"Idle\" :: \"Idle\" }\nlocal c2: Command = { _tag = \"Move\" :: \"Move\", _0 = 3.5, _1 = -2.0 }\nprint(string.format(\"c1 = %s\", describe(c1)))\nprint(string.format(\"c2 = %s\", describe(c2)))\nlocal _m_6 = execute_script(\"40\")\nif _m_6._tag == \"Ok\" then\nlocal msg = _m_6._0\nprint(string.format(\"OK: %s\", msg))\nelseif _m_6._tag == \"Err\" then\nlocal e = _m_6._0\nprint(string.format(\"ERR: %s\", e))\nend\nlocal _m_7 = execute_script(\"not_a_number\")\nif _m_7._tag == \"Ok\" then\nlocal msg = _m_7._0\nprint(string.format(\"OK: %s\", msg))\nelseif _m_7._tag == \"Err\" then\nlocal e = _m_7._0\nprint(string.format(\"ERR: %s\", e))\nend\nend\nmain()\n"}, {"id": "traits-generics", "label": "Traits & Generics", "file": "examples/02_traits_generics.rsluau", "outFile": "02_traits_generics.luau", "safety": "strict", "target": "Standalone Luau CLI (luau-analyze: 0 errors, 0 warnings)", "summary": "Trait bounds, default trait methods, and compile-time monomorphization producing flat static Luau functions.", "src": "// Example 2: Traits (with default methods!), Generics + Monomorphization, & #[derive]\n#![safety(strict)]\n\ntrait Combatant {\n    fn name(&self) -> String;\n    fn hp(&self) -> f64;\n    fn take_damage(&mut self, amount: f64);\n\n    // Default trait method automatically inherited!\n    fn is_alive(&self) -> bool {\n        self.hp() > 0.0\n    }\n}\n\n#[derive(Debug, Clone, PartialEq)]\nstruct Knight {\n    name: String,\n    hp: f64,\n    armor: f64,\n}\n\nimpl Combatant for Knight {\n    fn name(&self) -> String {\n        self.name.clone()\n    }\n    fn hp(&self) -> f64 {\n        self.hp\n    }\n    fn take_damage(&mut self, amount: f64) {\n        let reduced = (amount - self.armor).max(1.0);\n        self.hp = (self.hp - reduced).max(0.0);\n    }\n}\n\n#[derive(Debug, Clone, PartialEq)]\nstruct Slime {\n    hp: f64,\n}\n\nimpl Combatant for Slime {\n    fn name(&self) -> String {\n        \"Slime\"\n    }\n    fn hp(&self) -> f64 {\n        self.hp\n    }\n    fn take_damage(&mut self, amount: f64) {\n        self.hp = (self.hp - amount * 1.25).max(0.0);\n    }\n}\n\n// Generic function monomorphized at compile-time for static dispatch (zero vtable overhead!)\nfn apply_combo<T: Combatant>(target: &mut T, hits: &Vec<f64>) {\n    for dmg in hits.iter() {\n        target.take_damage(dmg);\n    }\n    println!(\n        \"{} -> hp={:.1}, alive={}\",\n        target.name(),\n        target.hp(),\n        target.is_alive()\n    );\n}\n\nfn main() {\n    let mut k = Knight {\n        name: \"Arthur\",\n        hp: 100.0,\n        armor: 10.0,\n    };\n    let mut s = Slime { hp: 50.0 };\n    let hits = vec![25.0, 30.0, 15.0];\n\n    apply_combo(&mut k, &hits);\n    apply_combo(&mut s, &hits);\n}\n", "annotated": "--!strict\n--!native\n--!optimize 2\n-- Generated by RustInLuau (rsluau) | safety=strict | -O2\n\nlocal function _rs_clone<T>(v: T): T\n\tif type(v) == \"buffer\" then\n\t\tlocal b = buffer.create(buffer.len(v :: any))\n\t\tbuffer.copy(b, 0, v :: any, 0)\n\t\treturn b :: any\n\telseif type(v) == \"table\" then\n\t\tlocal out = table.clone(v :: any)\n\t\tfor k, val in out do\n\t\t\tif type(val) == \"table\" or type(val) == \"buffer\" then\n\t\t\t\tout[k] = _rs_clone(val)\n\t\t\tend\n\t\tend\n\t\treturn out :: any\n\tend\n\treturn (v :: any) :: T\nend\n\nexport type Knight = { name: string, hp: number, armor: number }\nexport type Slime = { hp: number }\n\nlocal function Knight__name(self: Knight): string\n\treturn _rs_clone(self.name)\nend\n\nlocal function Knight__hp(self: Knight): number\n\treturn self.hp\nend\n\nlocal function Knight__take_damage(self: Knight, amount: number)\n\tlocal reduced: number = math.max(amount - self.armor, 1.0)\n\tself.hp = math.max(self.hp - reduced, 0.0)\nend\n\nlocal function Knight__is_alive(self: Knight): boolean\n\treturn Knight__hp(self) > 0.0\nend\n\nlocal function Slime__name(self: Slime): string\n\treturn \"Slime\"\nend\n\nlocal function Slime__hp(self: Slime): number\n\treturn self.hp\nend\n\nlocal function Slime__take_damage(self: Slime, amount: number)\n\tself.hp = math.max(self.hp - amount * 1.25, 0.0)\nend\n\nlocal function Slime__is_alive(self: Slime): boolean\n\treturn Slime__hp(self) > 0.0\nend\n\n-- [rsluau] monomorphized specialization `apply_combo__Knight`\nlocal function apply_combo__Knight(target: Knight, hits: { number })\n\tlocal _arr_1 = hits\n\tfor _i_2 = 1, #_arr_1 do\n\t\tlocal dmg = _arr_1[_i_2]\n\t\tKnight__take_damage(target, dmg)\n\tend\n\tprint(string.format(\"%s -> hp=%.1f, alive=%s\", Knight__name(target), Knight__hp(target), tostring(Knight__is_alive(target))))\nend\n\n-- [rsluau] monomorphized specialization `apply_combo__Slime`\nlocal function apply_combo__Slime(target: Slime, hits: { number })\n\tlocal _arr_3 = hits\n\tfor _i_4 = 1, #_arr_3 do\n\t\tlocal dmg = _arr_3[_i_4]\n\t\tSlime__take_damage(target, dmg)\n\tend\n\tprint(string.format(\"%s -> hp=%.1f, alive=%s\", Slime__name(target), Slime__hp(target), tostring(Slime__is_alive(target))))\nend\n\nlocal function main()\n\tlocal k: Knight = { name = \"Arthur\", hp = 100.0, armor = 10.0 }\n\tlocal s: Slime = { hp = 50.0 }\n\tlocal hits: { number } = { 25.0, 30.0, 15.0 }\n\tapply_combo__Knight(k, hits)\n\tapply_combo__Slime(s, hits)\nend\n\nmain()\n", "minified": "--!strict\n--!native\n--!optimize 2\nlocal function _rs_clone<T>(v: T): T\nif type(v) == \"buffer\" then\nlocal b = buffer.create(buffer.len(v :: any))\nbuffer.copy(b, 0, v :: any, 0)\nreturn b :: any\nelseif type(v) == \"table\" then\nlocal out = table.clone(v :: any)\nfor k, val in out do\nif type(val) == \"table\" or type(val) == \"buffer\" then\nout[k] = _rs_clone(val)\nend\nend\nreturn out :: any\nend\nreturn (v :: any) :: T\nend\nexport type Knight = { name: string, hp: number, armor: number }\nexport type Slime = { hp: number }\nlocal function Knight__name(self: Knight): string\nreturn _rs_clone(self.name)\nend\nlocal function Knight__hp(self: Knight): number\nreturn self.hp\nend\nlocal function Knight__take_damage(self: Knight, amount: number)\nlocal reduced: number = math.max(amount - self.armor, 1.0)\nself.hp = math.max(self.hp - reduced, 0.0)\nend\nlocal function Knight__is_alive(self: Knight): boolean\nreturn Knight__hp(self) > 0.0\nend\nlocal function Slime__name(self: Slime): string\nreturn \"Slime\"\nend\nlocal function Slime__hp(self: Slime): number\nreturn self.hp\nend\nlocal function Slime__take_damage(self: Slime, amount: number)\nself.hp = math.max(self.hp - amount * 1.25, 0.0)\nend\nlocal function Slime__is_alive(self: Slime): boolean\nreturn Slime__hp(self) > 0.0\nend\nlocal function apply_combo__Knight(target: Knight, hits: { number })\nlocal _arr_1 = hits\nfor _i_2 = 1, #_arr_1 do\nlocal dmg = _arr_1[_i_2]\nKnight__take_damage(target, dmg)\nend\nprint(string.format(\"%s -> hp=%.1f, alive=%s\", Knight__name(target), Knight__hp(target), tostring(Knight__is_alive(target))))\nend\nlocal function apply_combo__Slime(target: Slime, hits: { number })\nlocal _arr_3 = hits\nfor _i_4 = 1, #_arr_3 do\nlocal dmg = _arr_3[_i_4]\nSlime__take_damage(target, dmg)\nend\nprint(string.format(\"%s -> hp=%.1f, alive=%s\", Slime__name(target), Slime__hp(target), tostring(Slime__is_alive(target))))\nend\nlocal function main()\nlocal k: Knight = { name = \"Arthur\", hp = 100.0, armor = 10.0 }\nlocal s: Slime = { hp = 50.0 }\nlocal hits: { number } = { 25.0, 30.0, 15.0 }\napply_combo__Knight(k, hits)\napply_combo__Slime(s, hits)\nend\nmain()\n"}, {"id": "roblox-ui", "label": "Roblox UI Kit", "file": "examples/06_roblox_ui_kit.rsluau", "outFile": "06_roblox_ui_kit.luau", "safety": "strict", "target": "Roblox Studio module (#![client]: Instance, UDim2, Color3, task)", "summary": "Packed virtual list layout plus a Roblox ConnectionGuard using impl Drop for automatic signal cleanup.", "src": "// Example 6: Roblox UI Kit Module — #[packed] virtualized row layout + RAII Drop auto-disconnect\n#![module]\n#![safety(strict)]\n\nuse roblox::*;\n\n#[packed]\n#[derive(Copy, Clone)]\npub struct UiRow {\n    pub y: f32,\n    pub height: f32,\n    pub alpha: f32,\n    pub visible: u8,\n}\n\npub struct ConnectionGuard {\n    pub conn: RBXScriptConnection,\n}\n\nimpl Drop for ConnectionGuard {\n    fn drop(&mut self) {\n        if self.conn.Connected {\n            self.conn.Disconnect();\n        }\n    }\n}\n\n/// Computes vertical positions for thousands of list rows inside one contiguous Luau buffer.\npub fn layout_rows(rows: &mut BufferVec<UiRow>, padding: f32, viewport_h: f32, scroll_y: f32) -> i32 {\n    let mut cursor: f32 = 0.0;\n    let mut visible_count: i32 = 0;\n\n    for i in 0..rows.len() {\n        rows[i].y = cursor;\n        let top = cursor - scroll_y;\n        let bottom = top + rows[i].height;\n        if bottom >= 0.0 && top <= viewport_h {\n            rows[i].visible = 1;\n            visible_count += 1;\n        } else {\n            rows[i].visible = 0;\n        }\n        cursor += rows[i].height + padding;\n    }\n\n    visible_count\n}\n\npub fn make_styled_card(title: String, width: i32, height: i32) -> Frame {\n    let mut card = frame_new(\"Frame\");\n    card.Name = title;\n    card.Size = udim2_offset(width, height);\n    card.BackgroundColor3 = color3_rgb(28, 30, 38);\n    card.BackgroundTransparency = 0.05;\n    card\n}\n\n/// Binds a button click inside a guarded scope — leaving scope auto-disconnects the signal!\npub fn bind_temporary_button(btn: &TextButton) {\n    let _guard = ConnectionGuard {\n        conn: btn.Activated.Connect(|| {}),\n    };\n    let _ = task_wait(0.5);\n}\n", "annotated": "--!strict\n--!native\n--!optimize 2\n-- Generated by RustInLuau (rsluau) | safety=strict | -O2\n\nexport type BufferVec = { buf: buffer, len: number, cap: number, stride: number }\n\n-- [rsluau] #[packed] struct UiRow (stride=16B, align=4B): y@0, height@4, alpha@8, visible@12\nexport type UiRow = buffer\nexport type ConnectionGuard = { conn: any }\n\nlocal function ConnectionGuard__drop(self: ConnectionGuard)\n\tif self.conn.Connected then\n\t\tself.conn:Disconnect()\n\tend\nend\n\nlocal function layout_rows(rows: BufferVec, padding: number, viewport_h: number, scroll_y: number): number\n\tlocal cursor: number = 0.0\n\tlocal visible_count: number = 0\n\t-- [rsluau] hoisted BufferVec pointer & stride offset\n\tlocal _rows_buf: buffer = rows.buf\n\tfor i = 0, rows.len - 1 do\n\t\tlocal _i_off: number = i * 16\n\t\tbuffer.writef32(_rows_buf, _i_off, cursor)\n\t\tlocal top: number = cursor - scroll_y\n\t\tlocal bottom: number = top + buffer.readf32(_rows_buf, _i_off + 4)\n\t\tif bottom >= 0.0 and top <= viewport_h then\n\t\t\tbuffer.writeu8(_rows_buf, _i_off + 12, 1)\n\t\t\tvisible_count += 1\n\t\telse\n\t\t\tbuffer.writeu8(_rows_buf, _i_off + 12, 0)\n\t\tend\n\t\tcursor += buffer.readf32(_rows_buf, _i_off + 4) + padding\n\tend\n\treturn visible_count\nend\n\nlocal function make_styled_card(title: string, width: number, height: number): any\n\tlocal card = Instance.new(\"Frame\")\n\tcard.Name = title\n\tcard.Size = UDim2.fromOffset(width, height)\n\tcard.BackgroundColor3 = Color3.fromRGB(28, 30, 38)\n\tcard.BackgroundTransparency = 0.05\n\treturn card\nend\n\nlocal function bind_temporary_button(btn: any)\n\tlocal function _fn_1()\n\t\tlocal _blk_2\n\t\tdo\n\t\tend\n\t\treturn _blk_2\n\tend\n\tlocal _guard: ConnectionGuard = { conn = btn.Activated:Connect(_fn_1) }\n\tlocal _pat_3 = task.wait(0.5)\n\t-- [rsluau] RAII Drop cleanup (LIFO)\n\tConnectionGuard__drop(_guard)\nend\n\nreturn {\n\tlayout_rows = layout_rows,\n\tmake_styled_card = make_styled_card,\n\tbind_temporary_button = bind_temporary_button,\n}\n", "minified": "--!strict\n--!native\n--!optimize 2\nexport type BufferVec = { buf: buffer, len: number, cap: number, stride: number }\nexport type UiRow = buffer\nexport type ConnectionGuard = { conn: any }\nlocal function ConnectionGuard__drop(self: ConnectionGuard)\nif self.conn.Connected then\nself.conn:Disconnect()\nend\nend\nlocal function layout_rows(rows: BufferVec, padding: number, viewport_h: number, scroll_y: number): number\nlocal cursor: number = 0.0\nlocal visible_count: number = 0\nlocal _rows_buf: buffer = rows.buf\nfor i = 0, rows.len - 1 do\nlocal _i_off: number = i * 16\nbuffer.writef32(_rows_buf, _i_off, cursor)\nlocal top: number = cursor - scroll_y\nlocal bottom: number = top + buffer.readf32(_rows_buf, _i_off + 4)\nif bottom >= 0.0 and top <= viewport_h then\nbuffer.writeu8(_rows_buf, _i_off + 12, 1)\nvisible_count += 1\nelse\nbuffer.writeu8(_rows_buf, _i_off + 12, 0)\nend\ncursor += buffer.readf32(_rows_buf, _i_off + 4) + padding\nend\nreturn visible_count\nend\nlocal function make_styled_card(title: string, width: number, height: number): any\nlocal card = Instance.new(\"Frame\")\ncard.Name = title\ncard.Size = UDim2.fromOffset(width, height)\ncard.BackgroundColor3 = Color3.fromRGB(28, 30, 38)\ncard.BackgroundTransparency = 0.05\nreturn card\nend\nlocal function bind_temporary_button(btn: any)\nlocal function _fn_1()\nlocal _blk_2\ndo\nend\nreturn _blk_2\nend\nlocal _guard: ConnectionGuard = { conn = btn.Activated:Connect(_fn_1) }\nlocal _pat_3 = task.wait(0.5)\nConnectionGuard__drop(_guard)\nend\nreturn {\nlayout_rows = layout_rows,\nmake_styled_card = make_styled_card,\nbind_temporary_button = bind_temporary_button,\n}\n"}]</script>
+  <script>
+    (function () {
+      var raw = document.getElementById("rsluau-examples-data");
+      if (!raw) return;
+      var examples = JSON.parse(raw.textContent);
+      var byId = {};
+      for (var i = 0; i < examples.length; i++) {
+        byId[examples[i].id] = examples[i];
+      }
+
+      var activeId = examples[0].id;
+      var activeMode = "annotated";
+
+      var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+      var panel = document.getElementById("code-workbench");
+      var modeButtons = Array.prototype.slice.call(document.querySelectorAll(".mode-btn"));
+      var metaSummary = document.getElementById("meta-summary");
+      var metaTags = document.getElementById("meta-tags");
+      var srcTitle = document.getElementById("src-title");
+      var outTitle = document.getElementById("out-title");
+      var srcSize = document.getElementById("src-size");
+      var outSize = document.getElementById("out-size");
+      var srcCode = document.getElementById("src-code");
+      var outCode = document.getElementById("out-code");
+      var copyStatus = document.getElementById("copy-status");
+      var reproStatus = document.getElementById("repro-status");
+      var quickstartStatus = document.getElementById("quickstart-status");
+
+      function byteSize(str) {
+        if (typeof TextEncoder !== "undefined") {
+          return new TextEncoder().encode(str).length;
+        }
+        return str.length;
+      }
+
+      function lineCount(str) {
+        if (!str) return 0;
+        var trimmed = str.endsWith("\n") ? str.slice(0, -1) : str;
+        return trimmed ? trimmed.split("\n").length : 0;
+      }
+
+      function render() {
+        var ex = byId[activeId];
+        if (!ex) return;
+        var outText = activeMode === "minified" ? ex.minified : ex.annotated;
+        var outName = activeMode === "minified" ? ex.outFile.replace(/\.luau$/, ".min.luau") : ex.outFile;
+
+        for (var j = 0; j < tabs.length; j++) {
+          var isSelected = tabs[j].getAttribute("data-example") === activeId;
+          tabs[j].setAttribute("aria-selected", isSelected ? "true" : "false");
+          tabs[j].setAttribute("tabindex", isSelected ? "0" : "-1");
+        }
+        panel.setAttribute("aria-labelledby", "tab-" + activeId);
+
+        for (var k = 0; k < modeButtons.length; k++) {
+          var isMode = modeButtons[k].getAttribute("data-mode") === activeMode;
+          modeButtons[k].setAttribute("aria-pressed", isMode ? "true" : "false");
+        }
+
+        metaSummary.textContent = ex.summary;
+        metaTags.textContent = "safety=" + ex.safety + " | " + ex.target;
+        srcTitle.textContent = ex.file;
+        outTitle.textContent = outName;
+        srcSize.textContent = lineCount(ex.src) + " lines, " + byteSize(ex.src) + " B";
+        outSize.textContent = lineCount(outText) + " lines, " + byteSize(outText) + " B";
+        srcCode.textContent = ex.src;
+        outCode.textContent = outText;
+      }
+
+      function selectTabByIndex(idx) {
+        var next = tabs[(idx + tabs.length) % tabs.length];
+        activeId = next.getAttribute("data-example");
+        render();
+        next.focus();
+      }
+
+      for (var t = 0; t < tabs.length; t++) {
+        (function (index) {
+          tabs[index].addEventListener("click", function () {
+            activeId = tabs[index].getAttribute("data-example");
+            copyStatus.textContent = "";
+            copyStatus.classList.remove("is-error");
+            render();
+          });
+          tabs[index].addEventListener("keydown", function (ev) {
+            if (ev.key === "ArrowRight") {
+              ev.preventDefault();
+              selectTabByIndex(index + 1);
+            } else if (ev.key === "ArrowLeft") {
+              ev.preventDefault();
+              selectTabByIndex(index - 1);
+            } else if (ev.key === "Home") {
+              ev.preventDefault();
+              selectTabByIndex(0);
+            } else if (ev.key === "End") {
+              ev.preventDefault();
+              selectTabByIndex(tabs.length - 1);
+            }
+          });
+        })(t);
+      }
+
+      for (var m = 0; m < modeButtons.length; m++) {
+        modeButtons[m].addEventListener("click", function () {
+          activeMode = this.getAttribute("data-mode");
+          copyStatus.textContent = "";
+          copyStatus.classList.remove("is-error");
+          render();
+        });
+      }
+
+      function copyText(text, statusEl, label) {
+        function ok() {
+          statusEl.classList.remove("is-error");
+          statusEl.textContent = "Copied " + label + " to clipboard.";
+        }
+        function fail() {
+          statusEl.classList.add("is-error");
+          statusEl.textContent = "Clipboard access unavailable. Select the text manually and copy.";
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(ok, function () {
+            fallbackCopy(text) ? ok() : fail();
+          });
+        } else {
+          fallbackCopy(text) ? ok() : fail();
+        }
+      }
+
+      function fallbackCopy(text) {
+        try {
+          var ta = document.createElement("textarea");
+          ta.value = text;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.left = "-9999px";
+          document.body.appendChild(ta);
+          ta.select();
+          var success = document.execCommand("copy");
+          document.body.removeChild(ta);
+          return success;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      document.getElementById("copy-src").addEventListener("click", function () {
+        copyText(srcCode.textContent, copyStatus, srcTitle.textContent);
+      });
+
+      document.getElementById("copy-out").addEventListener("click", function () {
+        copyText(outCode.textContent, copyStatus, outTitle.textContent);
+      });
+
+      document.getElementById("copy-repro").addEventListener("click", function () {
+        copyText(document.getElementById("repro-cmd").textContent, reproStatus, "benchmark command");
+      });
+
+      document.getElementById("copy-quickstart").addEventListener("click", function () {
+        copyText(document.getElementById("quickstart-code").textContent, quickstartStatus, "quickstart commands");
+      });
+
+      var themeBtn = document.getElementById("theme-toggle");
+      function syncThemeButton() {
+        var isDark = document.documentElement.dataset.theme === "dark";
+        themeBtn.setAttribute("aria-pressed", isDark ? "true" : "false");
+        themeBtn.textContent = isDark ? "Light theme" : "Dark theme";
+      }
+      syncThemeButton();
+      themeBtn.addEventListener("click", function () {
+        var next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+        document.documentElement.dataset.theme = next;
+        try {
+          localStorage.setItem("rsluau-theme", next);
+        } catch (e) {}
+        syncThemeButton();
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>
