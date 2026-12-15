@@ -203,7 +203,11 @@ impl<'a> LuauCodegen<'a> {
                 self.prelude.bufvec_type = true;
                 self.mark_prelude_types_only(e);
             }
-            Type::Vec(e) | Type::Array(e, _) | Type::Iterator(e) | Type::Range(e) => {
+            Type::Vec(e) | Type::Array(e, _) | Type::Iterator(e) | Type::Range(e) | Type::Future(e) => {
+                self.mark_prelude_types_only(e);
+            }
+            Type::TaskHandle(e) => {
+                self.prelude.async_type = true;
                 self.mark_prelude_types_only(e);
             }
             Type::HashMap(k, v) => {
@@ -375,7 +379,11 @@ impl<'a> LuauCodegen<'a> {
                 .map(|r| self.resolve_type_expr_simple(r, subst))
                 .unwrap_or(Type::Unit)
         } else {
-            sig.map(|s| s.ret.substitute(subst)).unwrap_or(Type::Unit)
+            let raw = sig.map(|s| s.ret.substitute(subst)).unwrap_or(Type::Unit);
+            match raw {
+                Type::Future(inner) => *inner,
+                other => other,
+            }
         };
         let ret_ann = if matches!(ret_ty, Type::Unit | Type::Never) {
             String::new()

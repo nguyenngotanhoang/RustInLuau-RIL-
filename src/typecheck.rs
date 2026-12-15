@@ -19,6 +19,7 @@ pub struct TypeChecker<'a> {
     scopes: Vec<HashMap<String, VarBinding>>,
     current_ret: Option<Type>,
     current_self: Option<Type>,
+    in_async_fn: bool,
     current_generics: HashMap<String, Vec<String>>,
     trait_default_bodies: HashMap<(String, String), FnDecl>,
 }
@@ -31,6 +32,7 @@ impl<'a> TypeChecker<'a> {
             scopes: Vec::new(),
             current_ret: None,
             current_self: None,
+            in_async_fn: false,
             current_generics: HashMap::new(),
             trait_default_bodies: HashMap::new(),
         }
@@ -214,6 +216,7 @@ impl<'a> TypeChecker<'a> {
                                         generics: Vec::new(),
                                         params,
                                         ret,
+                                        is_async: false,
                                         is_extern: true,
                                         luau_global: Some(global),
                                     },
@@ -246,6 +249,7 @@ impl<'a> TypeChecker<'a> {
                                             generics: Vec::new(),
                                             params,
                                             ret,
+                                            is_async: false,
                                             is_extern: true,
                                             luau_global: get_luau_global_attr(&m.attrs),
                                         },
@@ -404,11 +408,16 @@ impl<'a> TypeChecker<'a> {
             };
             params.push((p.name.clone(), ty, p.self_kind));
         }
-        let ret = f
+        let raw_ret = f
             .ret_ty
             .as_ref()
             .map(|t| self.resolve_type_expr_with_self(t, gset, self_ty))
             .unwrap_or(Type::Unit);
+        let ret = if f.is_async {
+            Type::Future(Box::new(raw_ret))
+        } else {
+            raw_ret
+        };
         let generics = f
             .generics
             .iter()
@@ -419,6 +428,7 @@ impl<'a> TypeChecker<'a> {
             generics,
             params,
             ret,
+            is_async: f.is_async,
             is_extern: false,
             luau_global: None,
         }
@@ -563,6 +573,8 @@ impl<'a> TypeChecker<'a> {
             .map(|t| self.resolve_type_expr_with_self(t, &gset, self_ty.as_ref()))
             .unwrap_or(Type::Unit);
         let prev_ret = self.current_ret.replace(ret_ty.clone());
+        let prev_async = self.in_async_fn;
+        self.in_async_fn = f.is_async;
 
         self.push_scope();
         for p in &f.params {
@@ -593,6 +605,7 @@ impl<'a> TypeChecker<'a> {
 
         self.pop_scope();
         self.current_ret = prev_ret;
+        self.in_async_fn = prev_async;
         self.current_self = prev_self;
         self.current_generics = prev_generics;
     }
@@ -863,7 +876,7 @@ impl<'a> TypeChecker<'a> {
                         };
                     }
                 }
-                if name == "Some" || name == "Ok" || name == "Err" {
+                if name == "Some" || name == "Ok" || name == "Err" || name == "pcall_result" {
                     return Type::Unknown;
                 }
                 self.diags.push(
@@ -998,6 +1011,36 @@ impl<'a> TypeChecker<'a> {
                 }
             }
 
+            ExprKind::Await(inner) => {
+                if !self.in_async_fn {
+                    self.diags.push(
+                        Diagnostic::error(
+                            "E0009",
+                            "`.await` is only allowed inside `async fn`",
+                            expr.span,
+                        )
+                        .with_label("only allowed inside `async` functions")
+                        .with_help("mark the enclosing function with `async fn`"),
+                    );
+                }
+                let t = self.check_expr(inner, None);
+                match t {
+                    Type::Future(ok) | Type::TaskHandle(ok) => ok.as_ref().clone(),
+                    Type::Unknown | Type::Error => Type::Unknown,
+                    other => {
+                        self.diags.push(
+                            Diagnostic::error(
+                                "E0002",
+                                format!("`{}` is not a `Future` or `TaskHandle` and cannot be awaited", other),
+                                expr.span,
+                            )
+                            .with_help("call an `async fn` or `spawn!(...)` before using `.await`"),
+                        );
+                        Type::Error
+                    }
+                }
+            }
+
             ExprKind::Call { callee, args } => self.check_call(callee, args, expr.span, expected),
 
             ExprKind::MethodCall {
@@ -1028,15 +1071,60 @@ impl<'a> TypeChecker<'a> {
                         }
                     }
                     Type::Extern(ename) => {
-                        // Common Roblox Vector3/Instance properties
+                        // Typed Roblox API properties across Math, Instances, GUI, Players, Services, Events
                         match (ename.as_str(), field.as_str()) {
+                            ("Vector2", "X" | "Y" | "Magnitude") => Type::F64,
+                            ("Vector2", "Unit") => Type::Extern("Vector2".into()),
                             ("Vector3", "X" | "Y" | "Z" | "Magnitude") => Type::F64,
                             ("Vector3", "Unit") => Type::Extern("Vector3".into()),
                             ("CFrame", "Position" | "LookVector" | "RightVector" | "UpVector") => {
                                 Type::Extern("Vector3".into())
                             }
-                            ("Instance", "Name" | "ClassName") => Type::Str,
-                            ("Instance", "Parent") => Type::Option(Box::new(Type::Extern("Instance".into()))),
+                            ("CFrame", "X" | "Y" | "Z") => Type::F64,
+                            ("Color3", "R" | "G" | "B") => Type::F64,
+                            ("UDim", "Scale" | "Offset") => Type::F64,
+                            ("UDim2", "X" | "Y") => Type::Extern("UDim".into()),
+                            ("Instance" | "BasePart" | "GuiObject" | "Frame" | "TextLabel" | "TextButton" | "ScrollingFrame" | "ScreenGui", "Name" | "ClassName") => Type::Str,
+                            ("Instance" | "BasePart" | "GuiObject" | "Frame" | "TextLabel" | "TextButton" | "ScrollingFrame" | "ScreenGui", "Parent") => {
+                                Type::Option(Box::new(Type::Extern("Instance".into())))
+                            }
+                            ("BasePart", "Position" | "Size" | "Velocity" | "AssemblyLinearVelocity") => {
+                                Type::Extern("Vector3".into())
+                            }
+                            ("BasePart", "CFrame") => Type::Extern("CFrame".into()),
+                            ("BasePart", "Color") => Type::Extern("Color3".into()),
+                            ("BasePart", "Transparency" | "Reflectance") => Type::F64,
+                            ("BasePart", "Anchored" | "CanCollide") => Type::Bool,
+                            ("BasePart", "Touched" | "TouchEnded") => Type::Extern("RBXScriptSignal".into()),
+                            ("GuiObject" | "Frame" | "TextLabel" | "TextButton" | "ScrollingFrame", "Visible" | "ClipsDescendants" | "Active") => Type::Bool,
+                            ("GuiObject" | "Frame" | "TextLabel" | "TextButton" | "ScrollingFrame", "Size" | "Position") => Type::Extern("UDim2".into()),
+                            ("GuiObject" | "Frame" | "TextLabel" | "TextButton" | "ScrollingFrame", "AbsoluteSize" | "AbsolutePosition" | "AnchorPoint") => Type::Extern("Vector2".into()),
+                            ("GuiObject" | "Frame" | "TextLabel" | "TextButton" | "ScrollingFrame", "BackgroundColor3" | "BorderColor3") => Type::Extern("Color3".into()),
+                            ("GuiObject" | "Frame" | "TextLabel" | "TextButton" | "ScrollingFrame", "BackgroundTransparency") => Type::F64,
+                            ("GuiObject" | "Frame" | "TextLabel" | "TextButton" | "ScrollingFrame", "LayoutOrder" | "ZIndex") => Type::I32,
+                            ("GuiObject" | "Frame" | "TextLabel" | "TextButton" | "ScrollingFrame", "MouseEnter" | "MouseLeave") => Type::Extern("RBXScriptSignal".into()),
+                            ("TextLabel" | "TextButton", "Text") => Type::Str,
+                            ("TextLabel" | "TextButton", "TextColor3") => Type::Extern("Color3".into()),
+                            ("TextLabel" | "TextButton", "TextTransparency" | "TextSize") => Type::F64,
+                            ("TextLabel" | "TextButton", "TextScaled" | "TextWrapped") => Type::Bool,
+                            ("TextButton", "MouseButton1Click" | "MouseButton2Click" | "Activated") => {
+                                Type::Extern("RBXScriptSignal".into())
+                            }
+                            ("ScrollingFrame", "CanvasPosition") => Type::Extern("Vector2".into()),
+                            ("ScrollingFrame", "CanvasSize") => Type::Extern("UDim2".into()),
+                            ("ScreenGui", "Enabled" | "ResetOnSpawn") => Type::Bool,
+                            ("ScreenGui", "DisplayOrder") => Type::I32,
+                            ("Player", "Name" | "DisplayName") => Type::Str,
+                            ("Player", "UserId") => Type::I64,
+                            ("Player", "Character") => Type::Option(Box::new(Type::Extern("Instance".into()))),
+                            ("Player", "CharacterAdded" | "CharacterRemoving") => Type::Extern("RBXScriptSignal".into()),
+                            ("Players", "PlayerAdded" | "PlayerRemoving") => Type::Extern("RBXScriptSignal".into()),
+                            ("Players", "LocalPlayer") => Type::Option(Box::new(Type::Extern("Player".into()))),
+                            ("RunService", "Heartbeat" | "RenderStepped" | "Stepped") => Type::Extern("RBXScriptSignal".into()),
+                            ("UserInputService", "InputBegan" | "InputEnded" | "InputChanged") => Type::Extern("RBXScriptSignal".into()),
+                            ("RemoteEvent", "OnServerEvent" | "OnClientEvent") => Type::Extern("RBXScriptSignal".into()),
+                            ("Tween", "Completed") => Type::Extern("RBXScriptSignal".into()),
+                            ("RBXScriptConnection", "Connected") => Type::Bool,
                             _ => Type::Unknown,
                         }
                     }
@@ -1523,6 +1611,17 @@ impl<'a> TypeChecker<'a> {
                     .map(|a| self.check_expr(a, exp_err).concrete_default())
                     .unwrap_or(Type::Str);
                 return Type::Result(Box::new(exp_ok), Box::new(err));
+            }
+            if name == "pcall_result" {
+                let ok_ty = if let Some(a) = args.first() {
+                    match self.check_expr(a, None) {
+                        Type::Fn { ret, .. } => ret.concrete_default(),
+                        other => other.concrete_default(),
+                    }
+                } else {
+                    Type::Unit
+                };
+                return Type::Result(Box::new(ok_ty), Box::new(Type::Str));
             }
 
             // Tuple struct constructor
@@ -2439,6 +2538,23 @@ impl<'a> TypeChecker<'a> {
                 }
                 let _ = match_pat;
                 Type::Bool
+            }
+            "spawn" => {
+                let inner = args
+                    .first()
+                    .map(|a| match self.check_expr(a, None) {
+                        Type::Future(t) => t.concrete_default(),
+                        other => other.concrete_default(),
+                    })
+                    .unwrap_or(Type::Unit);
+                Type::TaskHandle(Box::new(inner))
+            }
+            "try_pcall" => {
+                let inner = args
+                    .first()
+                    .map(|a| self.check_expr(a, None).concrete_default())
+                    .unwrap_or(Type::Unit);
+                Type::Result(Box::new(inner), Box::new(Type::Str))
             }
             _ => {
                 for a in args {

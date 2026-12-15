@@ -1,0 +1,55 @@
+// Example 7: Roblox Server Script — async/await + spawn! + safe DataStore pcall_result/?
+#![server]
+#![safety(strict)]
+
+use roblox::*;
+
+struct SessionLock {
+    player_name: String,
+    conn: RBXScriptConnection,
+}
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        if self.conn.Connected {
+            self.conn.Disconnect();
+        }
+        println!("[server] cleaned up session for {}", self.player_name);
+    }
+}
+
+async fn load_player_json(user_id: i64) -> Result<String, String> {
+    let store = DATASTORE_SERVICE.GetDataStore("PlayerData_v1");
+    let key = format!("u_{}", user_id);
+    let raw = try_pcall!(store.GetAsync(key))?;
+    match raw {
+        Some(json) => Ok(json),
+        None => Ok("{\"level\":1,\"gold\":250}"),
+    }
+}
+
+async fn save_player_json(user_id: i64, payload: String) -> Result<(), String> {
+    let store = DATASTORE_SERVICE.GetDataStore("PlayerData_v1");
+    let key = format!("u_{}", user_id);
+    try_pcall!(store.SetAsync(key, payload))?;
+    Ok(())
+}
+
+async fn handle_player(user_id: i64, name: String) -> Result<String, String> {
+    let _lock = SessionLock {
+        player_name: name,
+        conn: RUN_SERVICE.Heartbeat.Connect(|| {}),
+    };
+    let profile = load_player_json(user_id).await?;
+    save_player_json(user_id, profile.clone()).await?;
+    Ok(profile)
+}
+
+async fn main() {
+    let task_a = spawn!(handle_player(1001, "Kuro"));
+    let res = task_a.await;
+    match res {
+        Ok(data) => println!("Synced profile: {}", data),
+        Err(err) => println!("Failed to sync: {}", err),
+    }
+}

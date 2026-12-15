@@ -19,7 +19,7 @@ use std::time::Instant;
 use crate::borrowcheck::BorrowChecker;
 use crate::codegen::{CodegenOptions, LuauCodegen};
 use crate::diagnostic::Diagnostics;
-use crate::expand::expand_program;
+use crate::expand::{expand_program, ScriptKind};
 use crate::lexer::Lexer;
 use crate::optimize::{optimize_program, OptLevel, OptStats};
 use crate::parser::Parser;
@@ -84,6 +84,7 @@ pub struct CompileOutput {
     pub luau_code: String,
     pub safety_used: SafetyMode,
     pub opt_level: OptLevel,
+    pub script_kind: ScriptKind,
     pub stats: OptStats,
     pub compile_ms: f64,
     pub diagnostics: Diagnostics,
@@ -112,6 +113,7 @@ pub fn compile_source(
             luau_code: dump,
             safety_used: options.force_safety.unwrap_or(options.default_safety),
             opt_level: options.opt_level,
+            script_kind: ScriptKind::Default,
             stats: OptStats::default(),
             compile_ms: t0.elapsed().as_secs_f64() * 1000.0,
             diagnostics: diags,
@@ -126,6 +128,7 @@ pub fn compile_source(
             luau_code: format!("{:#?}\n", program),
             safety_used: options.force_safety.unwrap_or(options.default_safety),
             opt_level: options.opt_level,
+            script_kind: ScriptKind::Default,
             stats: OptStats::default(),
             compile_ms: t0.elapsed().as_secs_f64() * 1000.0,
             diagnostics: diags,
@@ -137,6 +140,7 @@ pub fn compile_source(
     let mut directives = expand_program(&mut program, base_dir, &mut sources, &mut diags);
     if options.force_module {
         directives.is_module = true;
+        directives.script_kind = ScriptKind::Module;
     }
     if options.no_native {
         directives.native = false;
@@ -154,11 +158,13 @@ pub fn compile_source(
     let moved_vars =
         BorrowChecker::new(safety_used, &type_table, &mut diags).check_program(&program);
 
+    let script_kind = directives.script_kind;
     if diags.has_errors() {
         return CompileOutput {
             luau_code: String::new(),
             safety_used,
             opt_level: options.opt_level,
+            script_kind,
             stats: OptStats::default(),
             compile_ms: t0.elapsed().as_secs_f64() * 1000.0,
             diagnostics: diags,
@@ -190,6 +196,7 @@ pub fn compile_source(
         luau_code,
         safety_used,
         opt_level: options.opt_level,
+        script_kind,
         stats,
         compile_ms: t0.elapsed().as_secs_f64() * 1000.0,
         diagnostics: diags,

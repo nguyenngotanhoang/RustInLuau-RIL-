@@ -18,6 +18,14 @@ fn luau_bin(name: &str) -> String {
 }
 
 fn compile_analyze_and_run(src: &str, safety: SafetyMode) -> String {
+    compile_analyze_and_run_inner(src, safety, true)
+}
+
+fn compile_analyze_and_run_vm(src: &str, safety: SafetyMode) -> String {
+    compile_analyze_and_run_inner(src, safety, false)
+}
+
+fn compile_analyze_and_run_inner(src: &str, safety: SafetyMode, run_codegen: bool) -> String {
     let opts = CompileOptions {
         force_safety: Some(safety),
         ..Default::default()
@@ -61,6 +69,11 @@ fn compile_analyze_and_run(src: &str, safety: SafetyMode) -> String {
         out.luau_code
     );
     let vm_out = String::from_utf8_lossy(&vm.stdout).to_string();
+
+    if !run_codegen {
+        let _ = fs::remove_file(&tmp_path);
+        return vm_out;
+    }
 
     // 3. Run in Luau native --codegen mode and assert identical stdout!
     let jit = Command::new(luau_bin("luau"))
@@ -498,5 +511,98 @@ fn main() {
     // Also verify 0-warning luau-analyze + identical VM/codegen runtime output!
     let stdout = compile_analyze_and_run(src, SafetyMode::Strict);
     assert_eq!(stdout.trim(), "3.0 1.5 220");
+}
+
+#[test]
+fn test_async_await_spawn_and_pcall_result() {
+    let src = r#"
+async fn compute_bonus(base: i32) -> i32 {
+    base * 3
+}
+
+fn safe_work(v: i32) -> i32 {
+    v + 70
+}
+
+async fn run_flow() -> Result<i32, String> {
+    let direct = compute_bonus(10).await;
+    let h = spawn!(compute_bonus(5));
+    let spawned = h.await;
+    let ok_val = pcall_result(|| safe_work(7))?;
+    Ok(direct + spawned + ok_val)
+}
+
+async fn main() {
+    let out = run_flow().await;
+    println!("{:?}", out);
+}
+"#;
+    let stdout = compile_analyze_and_run(src, SafetyMode::Strict);
+    assert_eq!(stdout.trim(), "Ok(122)");
+
+    // Verify `try_pcall!` catches runtime panics into `Err(...)` cleanly (`#![no_native]` avoids ARM64 CLI unwind quirk)
+    let err_src = r#"
+#![no_native]
+
+fn risky(fail: bool) -> i32 {
+    if fail {
+        panic!("boom");
+    }
+    42
+}
+
+fn main() {
+    let ok_r = try_pcall!(risky(false));
+    let err_r = try_pcall!(risky(true));
+    println!("{} {}", ok_r.is_ok(), err_r.is_err());
+}
+"#;
+    let err_out = compile_analyze_and_run_vm(err_src, SafetyMode::Strict);
+    assert_eq!(err_out.trim(), "true true");
+
+    // `.await` outside `async fn` must fail with E0009!
+    compile_expect_error(
+        "async fn foo() -> i32 { 1 }\nfn main() { let _ = foo().await; }",
+        SafetyMode::Easy,
+        "E0009",
+    );
+}
+
+#[test]
+fn test_roblox_ui_kit_and_async_datastore_compile_cleanly() {
+    use rsluau::expand::ScriptKind;
+
+    let ui_src = fs::read_to_string("examples/06_roblox_ui_kit.rsluau").expect("read ui kit example");
+    let ui_out = compile_source("06_roblox_ui_kit.rsluau", &ui_src, None, &CompileOptions::default());
+    assert!(
+        !ui_out.diagnostics.has_errors(),
+        "{}",
+        ui_out.diagnostics.render_all(&ui_out.sources, false)
+    );
+    assert_eq!(ui_out.script_kind, ScriptKind::Module);
+    assert!(ui_out.luau_code.contains("UDim2.fromOffset(width, height)"));
+    assert!(ui_out.luau_code.contains("Color3.fromRGB(28, 30, 38)"));
+    assert!(ui_out.luau_code.contains("ConnectionGuard__drop(_guard)"));
+    assert!(ui_out.luau_code.contains("local _rows_buf: buffer = rows.buf"));
+
+    let ds_src =
+        fs::read_to_string("examples/07_roblox_async_datastore.rsluau").expect("read datastore example");
+    let ds_out = compile_source(
+        "07_roblox_async_datastore.rsluau",
+        &ds_src,
+        None,
+        &CompileOptions::default(),
+    );
+    assert!(
+        !ds_out.diagnostics.has_errors(),
+        "{}",
+        ds_out.diagnostics.render_all(&ds_out.sources, false)
+    );
+    assert_eq!(ds_out.script_kind, ScriptKind::Server);
+    assert!(ds_out.luau_code.contains("game:GetService(\"DataStoreService\")"));
+    assert!(ds_out.luau_code.contains("_rs_pcall("));
+    assert!(ds_out.luau_code.contains("_rs_spawn("));
+    assert!(ds_out.luau_code.contains("_rs_await("));
+    assert!(ds_out.luau_code.contains("SessionLock__drop(_lock)"));
 }
 

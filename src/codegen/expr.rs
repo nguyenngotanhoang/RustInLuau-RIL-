@@ -316,6 +316,19 @@ impl<'a> LuauCodegen<'a> {
 
             ExprKind::Try(inner) => self.emit_try_expr(inner, expr.span),
 
+            ExprKind::Await(inner) => {
+                let ity = self.expr_type(inner).unwrap_or(Type::Unknown);
+                let val = self.emit_expr(inner);
+                match ity.deref_all() {
+                    Type::TaskHandle(_) => {
+                        self.prelude.async_await = true;
+                        format!("_rs_await({})", val)
+                    }
+                    // Direct async fn call uses Luau's zero-overhead stackful coroutines!
+                    _ => val,
+                }
+            }
+
             ExprKind::Call { callee, args } => self.emit_call(callee, args, expr.span),
 
             ExprKind::MethodCall {
@@ -640,6 +653,11 @@ impl<'a> LuauCodegen<'a> {
                 self.prelude.result_err = true;
                 let v = args.first().map(|a| self.emit_expr(a)).unwrap_or_else(|| "nil".into());
                 return format!("_Err({})", v);
+            }
+            if name == "pcall_result" {
+                self.prelude.pcall = true;
+                let f = args.first().map(|a| self.emit_expr(a)).unwrap_or_default();
+                return format!("_rs_pcall({})", f);
             }
             if let Some(sinfo) = self.types.structs.get(name) {
                 if sinfo.is_tuple {
@@ -1401,6 +1419,16 @@ impl<'a> LuauCodegen<'a> {
                 } else {
                     "false".into()
                 }
+            }
+            "spawn" => {
+                self.prelude.async_spawn = true;
+                let body_s = args.first().map(|a| self.emit_expr(a)).unwrap_or_else(|| "nil".into());
+                format!("_rs_spawn(function() return {} end)", body_s)
+            }
+            "try_pcall" => {
+                self.prelude.pcall = true;
+                let body_s = args.first().map(|a| self.emit_expr(a)).unwrap_or_else(|| "nil".into());
+                format!("_rs_pcall(function() return {} end)", body_s)
             }
             _ => {
                 self.emit_macro_stmt(name, args);

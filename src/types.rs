@@ -33,6 +33,8 @@ pub enum Type {
     Result(Box<Type>, Box<Type>),
     Range(Box<Type>),
     Iterator(Box<Type>),
+    Future(Box<Type>),
+    TaskHandle(Box<Type>),
 
     Ref {
         is_mut: bool,
@@ -112,6 +114,8 @@ impl Type {
             }
             Type::Range(i) => Type::Range(Box::new(i.concrete_default())),
             Type::Iterator(i) => Type::Iterator(Box::new(i.concrete_default())),
+            Type::Future(i) => Type::Future(Box::new(i.concrete_default())),
+            Type::TaskHandle(i) => Type::TaskHandle(Box::new(i.concrete_default())),
             Type::Ref { is_mut, inner } => Type::Ref {
                 is_mut: *is_mut,
                 inner: Box::new(inner.concrete_default()),
@@ -142,6 +146,8 @@ impl Type {
             }
             Type::Range(i) => Type::Range(Box::new(i.substitute(map))),
             Type::Iterator(i) => Type::Iterator(Box::new(i.substitute(map))),
+            Type::Future(i) => Type::Future(Box::new(i.substitute(map))),
+            Type::TaskHandle(i) => Type::TaskHandle(Box::new(i.substitute(map))),
             Type::Ref { is_mut, inner } => Type::Ref {
                 is_mut: *is_mut,
                 inner: Box::new(inner.substitute(map)),
@@ -235,8 +241,18 @@ impl Type {
             Type::Option(inner) => inner.is_copy(copy_types),
             Type::Result(ok, err) => ok.is_copy(copy_types) && err.is_copy(copy_types),
             Type::Struct(name, _) | Type::Enum(name, _) => copy_types.contains(name),
-            Type::Extern(name) => matches!(name.as_str(), "Vector3" | "CFrame" | "Color3"),
-            Type::Str | Type::Vec(_) | Type::BufferVec(_) | Type::HashMap(_, _) | Type::Iterator(_) | Type::Generic(_) => false,
+            Type::Extern(name) => matches!(
+                name.as_str(),
+                "Vector2" | "Vector3" | "CFrame" | "Color3" | "UDim" | "UDim2" | "TweenInfo" | "EnumItem"
+            ),
+            Type::Str
+            | Type::Vec(_)
+            | Type::BufferVec(_)
+            | Type::HashMap(_, _)
+            | Type::Iterator(_)
+            | Type::Future(_)
+            | Type::TaskHandle(_)
+            | Type::Generic(_) => false,
         }
     }
 
@@ -284,6 +300,8 @@ impl Type {
             ),
             Type::Range(_) => "{ start: number, stop: number, inclusive: boolean }".into(),
             Type::Iterator(e) => format!("{{ {} }}", e.to_luau_type(packed_structs)),
+            Type::Future(inner) => inner.to_luau_type(packed_structs),
+            Type::TaskHandle(inner) => format!("TaskHandle<{}>", inner.to_luau_type(packed_structs)),
             Type::Ref { inner, .. } => inner.to_luau_type(packed_structs),
             Type::Fn { params, ret } => {
                 let ps: Vec<String> = params
@@ -366,6 +384,8 @@ impl fmt::Display for Type {
             Type::Result(o, e) => write!(f, "Result<{}, {}>", o, e),
             Type::Range(i) => write!(f, "Range<{}>", i),
             Type::Iterator(i) => write!(f, "Iterator<{}>", i),
+            Type::Future(i) => write!(f, "Future<{}>", i),
+            Type::TaskHandle(i) => write!(f, "TaskHandle<{}>", i),
             Type::Ref { is_mut: true, inner } => write!(f, "&mut {}", inner),
             Type::Ref { is_mut: false, inner } => write!(f, "&{}", inner),
             Type::Fn { params, ret } => {
@@ -536,6 +556,7 @@ pub struct FnSig {
     pub generics: Vec<(String, Vec<String>)>, // (param_name, trait_bounds)
     pub params: Vec<(String, Type, Option<SelfKind>)>,
     pub ret: Type,
+    pub is_async: bool,
     pub is_extern: bool,
     pub luau_global: Option<String>,
 }

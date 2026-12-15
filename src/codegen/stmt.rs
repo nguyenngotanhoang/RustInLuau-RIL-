@@ -188,6 +188,23 @@ impl<'a> LuauCodegen<'a> {
             ExprKind::Try(inner) => {
                 let _ = self.emit_try_expr(inner, expr.span);
             }
+            ExprKind::Await(inner) => {
+                let ity = self.expr_type(inner).unwrap_or(Type::Unknown);
+                let val = self.emit_expr(inner);
+                match ity.deref_all() {
+                    Type::TaskHandle(_) => {
+                        self.prelude.async_await = true;
+                        self.writeln(&format!("_rs_await({})", val));
+                    }
+                    _ => {
+                        if is_valid_luau_call_stmt(&val) {
+                            self.writeln(&val);
+                        } else {
+                            self.writeln(&format!("local _ = {}", val));
+                        }
+                    }
+                }
+            }
             _ => {
                 let code = self.emit_expr(expr);
                 if !code.is_empty() && code != "nil" {

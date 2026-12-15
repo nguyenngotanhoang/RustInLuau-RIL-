@@ -41,6 +41,8 @@ pub enum TokenKind {
     SelfUpper, // Self
     Where,
     Ref,
+    Async,
+    Await,
 
     // Punctuation & Operators
     LParen,     // (

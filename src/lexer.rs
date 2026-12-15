@@ -633,6 +633,8 @@ fn keyword_or_ident(s: &str) -> TokenKind {
         "Self" => TokenKind::SelfUpper,
         "where" => TokenKind::Where,
         "ref" => TokenKind::Ref,
+        "async" => TokenKind::Async,
+        "await" => TokenKind::Await,
         _ => TokenKind::Ident(s.to_string()),
     }
 }

@@ -8,12 +8,21 @@ use crate::parser::Parser;
 use crate::span::{SafetyMode, SourceMap, Span};
 use crate::stdlib::ROBLOX_PRELUDE_SRC;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptKind {
+    Default,
+    Module,
+    Server,
+    Client,
+}
+
 #[derive(Debug, Clone)]
 pub struct CompileDirectives {
     pub safety_override: Option<SafetyMode>,
     pub native: bool,
     pub strict_luau: bool,
     pub is_module: bool,
+    pub script_kind: ScriptKind,
 }
 
 impl Default for CompileDirectives {
@@ -23,6 +32,7 @@ impl Default for CompileDirectives {
             native: true,
             strict_luau: true,
             is_module: false,
+            script_kind: ScriptKind::Default,
         }
     }
 }
@@ -55,7 +65,16 @@ pub fn expand_program(
             }
             "no_native" => directives.native = false,
             "no_strict" => directives.strict_luau = false,
-            "module" | "library" => directives.is_module = true,
+            "module" | "library" => {
+                directives.is_module = true;
+                directives.script_kind = ScriptKind::Module;
+            }
+            "server" | "roblox_server" => {
+                directives.script_kind = ScriptKind::Server;
+            }
+            "client" | "roblox_client" => {
+                directives.script_kind = ScriptKind::Client;
+            }
             _ => {}
         }
     }
@@ -474,6 +493,7 @@ fn generate_struct_clone(s: &StructDecl) -> ImplBlock {
         methods: vec![FnDecl {
             attrs: Vec::new(),
             is_pub: true,
+            is_async: false,
             name: "clone".to_string(),
             generics: Vec::new(),
             params: vec![self_ref_param(sp)],
@@ -602,6 +622,7 @@ fn generate_struct_partial_eq(s: &StructDecl) -> ImplBlock {
         methods: vec![FnDecl {
             attrs: Vec::new(),
             is_pub: true,
+            is_async: false,
             name: "eq".to_string(),
             generics: Vec::new(),
             params: vec![
@@ -682,6 +703,7 @@ fn generate_struct_default(s: &StructDecl) -> ImplBlock {
         methods: vec![FnDecl {
             attrs: Vec::new(),
             is_pub: true,
+            is_async: false,
             name: "default".to_string(),
             generics: Vec::new(),
             params: Vec::new(),
@@ -782,6 +804,7 @@ fn generate_struct_debug(s: &StructDecl) -> ImplBlock {
         methods: vec![FnDecl {
             attrs: Vec::new(),
             is_pub: true,
+            is_async: false,
             name: "debug_str".to_string(),
             generics: Vec::new(),
             params: vec![self_ref_param(sp)],
@@ -956,6 +979,7 @@ fn generate_enum_clone(e: &EnumDecl) -> ImplBlock {
         methods: vec![FnDecl {
             attrs: Vec::new(),
             is_pub: true,
+            is_async: false,
             name: "clone".to_string(),
             generics: Vec::new(),
             params: vec![self_ref_param(sp)],
@@ -1193,6 +1217,7 @@ fn generate_enum_partial_eq(e: &EnumDecl) -> ImplBlock {
         methods: vec![FnDecl {
             attrs: Vec::new(),
             is_pub: true,
+            is_async: false,
             name: "eq".to_string(),
             generics: Vec::new(),
             params: vec![
@@ -1366,6 +1391,7 @@ fn generate_enum_debug(e: &EnumDecl) -> ImplBlock {
         methods: vec![FnDecl {
             attrs: Vec::new(),
             is_pub: true,
+            is_async: false,
             name: "debug_str".to_string(),
             generics: Vec::new(),
             params: vec![self_ref_param(sp)],

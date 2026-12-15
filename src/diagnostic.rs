@@ -245,6 +245,11 @@ pub fn explain_code(code: &str) -> Option<&'static str> {
              `#[packed]` structs are laid out contiguously inside a Luau `buffer` for maximum `--!native` speed.\n\
              Allowed field types: `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `f32`, `f64`, `bool`, or another `#[packed]` struct.",
         ),
+        "E0009" => Some(
+            "E0009: `.await` used outside an `async fn`.\n\
+             In RustInLuau, `.await` suspends the enclosing Roblox task / Luau coroutine until a `Future<T>` or `TaskHandle<T>` completes.\n\
+             Fix: Mark the enclosing function as `async fn` (or spawn it with `spawn!(...)`).",
+        ),
         "E0020" => Some(
             "E0020: Use of moved value (active in `ergonomic` and `strict` modes).\n\
              Non-Copy values (like `String`, `Vec<T>`, `HashMap`, and non-Copy structs) transfer ownership\n\
@@ -301,6 +306,7 @@ pub fn all_error_codes() -> &'static [(&'static str, &'static str, &'static str)
         ("E0006", "Types", "Invalid `?` operator usage"),
         ("E0007", "Traits", "Unsatisfied trait bound or missing trait method"),
         ("E0008", "Packed", "Unsupported field type in `#[packed]` buffer struct"),
+        ("E0009", "Async", "`.await` used outside an `async fn`"),
         ("E0020", "Ownership", "Use of moved value (`ergonomic` & `strict`)"),
         ("E0021", "Borrow", "Mutable borrow while immutably borrowed (`strict`)"),
         ("E0022", "Borrow", "Double mutable borrow at the same time (`strict`)"),

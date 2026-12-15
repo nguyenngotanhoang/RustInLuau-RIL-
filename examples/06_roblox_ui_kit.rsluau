@@ -1,0 +1,64 @@
+// Example 6: Roblox UI Kit Module — #[packed] virtualized row layout + RAII Drop auto-disconnect
+#![module]
+#![safety(strict)]
+
+use roblox::*;
+
+#[packed]
+#[derive(Copy, Clone)]
+pub struct UiRow {
+    pub y: f32,
+    pub height: f32,
+    pub alpha: f32,
+    pub visible: u8,
+}
+
+pub struct ConnectionGuard {
+    pub conn: RBXScriptConnection,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        if self.conn.Connected {
+            self.conn.Disconnect();
+        }
+    }
+}
+
+/// Computes vertical positions for thousands of list rows inside one contiguous Luau buffer.
+pub fn layout_rows(rows: &mut BufferVec<UiRow>, padding: f32, viewport_h: f32, scroll_y: f32) -> i32 {
+    let mut cursor: f32 = 0.0;
+    let mut visible_count: i32 = 0;
+
+    for i in 0..rows.len() {
+        rows[i].y = cursor;
+        let top = cursor - scroll_y;
+        let bottom = top + rows[i].height;
+        if bottom >= 0.0 && top <= viewport_h {
+            rows[i].visible = 1;
+            visible_count += 1;
+        } else {
+            rows[i].visible = 0;
+        }
+        cursor += rows[i].height + padding;
+    }
+
+    visible_count
+}
+
+pub fn make_styled_card(title: String, width: i32, height: i32) -> Frame {
+    let mut card = frame_new("Frame");
+    card.Name = title;
+    card.Size = udim2_offset(width, height);
+    card.BackgroundColor3 = color3_rgb(28, 30, 38);
+    card.BackgroundTransparency = 0.05;
+    card
+}
+
+/// Binds a button click inside a guarded scope — leaving scope auto-disconnects the signal!
+pub fn bind_temporary_button(btn: &TextButton) {
+    let _guard = ConnectionGuard {
+        conn: btn.Activated.Connect(|| {}),
+    };
+    let _ = task_wait(0.5);
+}

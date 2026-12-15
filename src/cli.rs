@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::diagnostic::{all_error_codes, explain_code};
+use crate::expand::ScriptKind;
 use crate::optimize::OptLevel;
 use crate::span::SafetyMode;
 use crate::{compile_source, CompileOptions, CompileOutput, EmitKind};
@@ -24,6 +25,7 @@ struct CommonFlags {
     show_stats: bool,
     show_time: bool,
     run_on_watch: bool,
+    rojo_naming: bool,
     compare_vm: bool,
     bench_runs: usize,
     template: String,
@@ -43,6 +45,7 @@ impl Default for CommonFlags {
             show_stats: false,
             show_time: false,
             run_on_watch: false,
+            rojo_naming: false,
             compare_vm: false,
             bench_runs: 5,
             template: "cli".to_string(),
@@ -157,6 +160,8 @@ fn parse_flags(args: &[String]) -> CommonFlags {
             f.show_time = true;
         } else if a == "--run" {
             f.run_on_watch = true;
+        } else if a == "--rojo" {
+            f.rojo_naming = true;
         } else if a == "--compare-vm" {
             f.compare_vm = true;
         } else if a == "--no-color" {
@@ -192,10 +197,6 @@ fn cmd_build(f: &CommonFlags) {
 
         for file in &files {
             let rel = file.strip_prefix(&path).unwrap_or(file);
-            let out_file = out_dir.join(rel).with_extension("luau");
-            if let Some(p) = out_file.parent() {
-                let _ = fs::create_dir_all(p);
-            }
             match compile_file(file, &f.opts) {
                 Ok(res) => {
                     if !res.diagnostics.items.is_empty() {
@@ -203,18 +204,24 @@ fn cmd_build(f: &CommonFlags) {
                     }
                     if res.diagnostics.has_errors() {
                         err_count += 1;
-                    } else if let Err(e) = fs::write(&out_file, &res.luau_code) {
-                        eprintln!("failed writing `{}`: {}", out_file.display(), e);
-                        err_count += 1;
                     } else {
-                        ok_count += 1;
-                        println!(
-                            "{} {} -> {} ({:.1} ms)",
-                            paint(f.color, "1;32", "  Built"),
-                            rel.display(),
-                            out_file.display(),
-                            res.compile_ms
-                        );
+                        let out_file = rojo_output_path(&out_dir.join(rel), res.script_kind, f.rojo_naming);
+                        if let Some(p) = out_file.parent() {
+                            let _ = fs::create_dir_all(p);
+                        }
+                        if let Err(e) = fs::write(&out_file, &res.luau_code) {
+                            eprintln!("failed writing `{}`: {}", out_file.display(), e);
+                            err_count += 1;
+                        } else {
+                            ok_count += 1;
+                            println!(
+                                "{} {} -> {} ({:.1} ms)",
+                                paint(f.color, "1;32", "  Built"),
+                                rel.display(),
+                                out_file.display(),
+                                res.compile_ms
+                            );
+                        }
                     }
                 }
                 Err(e) => {
@@ -237,12 +244,11 @@ fn cmd_build(f: &CommonFlags) {
     }
 
     let res = compile_file_or_exit(&path, &f.opts, f.color);
-    let ext = match f.opts.emit {
-        EmitKind::Luau => "luau",
-        EmitKind::Ast => "ast.txt",
-        EmitKind::Tokens => "tokens.txt",
-    };
-    let out_path = f.output.clone().unwrap_or_else(|| path.with_extension(ext));
+    let out_path = f.output.clone().unwrap_or_else(|| match f.opts.emit {
+        EmitKind::Luau => rojo_output_path(&path, res.script_kind, f.rojo_naming),
+        EmitKind::Ast => path.with_extension("ast.txt"),
+        EmitKind::Tokens => path.with_extension("tokens.txt"),
+    });
     if let Err(e) = fs::write(&out_path, &res.luau_code) {
         fatal(&format!("failed to write `{}`: {}", out_path.display(), e));
     }
@@ -801,15 +807,81 @@ fn cmd_init(f: &CommonFlags) {
     "$className": "DataModel",
     "ReplicatedStorage": {
       "Shared": {
-        "$path": "dist"
+        "$path": "dist/shared"
+      }
+    },
+    "ServerScriptService": {
+      "Server": {
+        "$path": "dist/server"
+      }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "Client": {
+          "$path": "dist/client"
+        }
       }
     }
   }
 }
 "#;
             let _ = fs::write(dir.join("default.project.json"), rojo);
+            let _ = fs::create_dir_all(src_dir.join("shared"));
+            let _ = fs::create_dir_all(src_dir.join("server"));
+            let _ = fs::create_dir_all(src_dir.join("client"));
+
+            let server_src = r#"#![server]
+#![safety(strict)]
+
+use roblox::*;
+
+async fn load_profile(user_id: i64) -> Result<String, String> {
+    let store = DATASTORE_SERVICE.GetDataStore("PlayerProfiles");
+    let key = format!("player_{}", user_id);
+    let saved = try_pcall!(store.GetAsync(key))?;
+    match saved {
+        Some(data) => Ok(data),
+        None => Ok("{\"coins\": 100}"),
+    }
+}
+
+async fn main() {
+    for p in PLAYERS.GetPlayers().iter() {
+        match load_profile(p.UserId).await {
+            Ok(data) => println!("Loaded {}: {}", p.Name, data),
+            Err(e) => println!("DataStore error for {}: {}", p.Name, e),
+        }
+    }
+}
+"#;
+            let client_src = r#"#![client]
+#![safety(strict)]
+
+use roblox::*;
+
+struct ConnectionGuard {
+    conn: RBXScriptConnection,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        if self.conn.Connected {
+            self.conn.Disconnect();
+        }
+    }
+}
+
+fn main() {
+    let _guard = ConnectionGuard {
+        conn: RUN_SERVICE.Heartbeat.Connect(|| {}),
+    };
+    println!("HUD Client initialized");
+}
+"#;
+            let _ = fs::write(src_dir.join("server/GameServer.rsluau"), server_src);
+            let _ = fs::write(src_dir.join("client/HudController.rsluau"), client_src);
             (
-                src_dir.join("Combat.rsluau"),
+                src_dir.join("shared/Combat.rsluau"),
                 r#"#![module]
 #![safety(strict)]
 
@@ -892,7 +964,27 @@ fn main() {
         f.template,
         dir.display()
     );
-    println!("  next: rsluau run {}", main_file.display());
+    if f.template == "roblox" {
+        println!("  next: rsluau build {}/src -o {}/dist --rojo && rojo serve", dir.display(), dir.display());
+    } else {
+        println!("  next: rsluau run {}", main_file.display());
+    }
+}
+
+fn rojo_output_path(base: &Path, kind: ScriptKind, rojo: bool) -> PathBuf {
+    if !rojo {
+        return base.with_extension("luau");
+    }
+    let stem = base
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("init");
+    let filename = match kind {
+        ScriptKind::Server => format!("{}.server.luau", stem),
+        ScriptKind::Client => format!("{}.client.luau", stem),
+        ScriptKind::Module | ScriptKind::Default => format!("{}.luau", stem),
+    };
+    base.with_file_name(filename)
 }
 
 // ==================== HELPERS ====================
@@ -1076,6 +1168,7 @@ fn print_main_help() {
            --annotate                        Add learning comments in generated Luau\n  \
            --minify                          Strip comments/blank lines for compact output\n  \
            --module                          Emit Roblox ModuleScript (`return {{ ... }}`)\n  \
+           --rojo                            Use Rojo filenames (.server.luau / .client.luau / .luau)\n  \
            --emit=<luau|ast|tokens>          Choose compiler output format\n  \
            --stats                           Print optimization & DCE metrics\n  \
            --no-color                        Disable ANSI color output\n\n\
@@ -1088,7 +1181,7 @@ fn print_cmd_help(cmd: &str) {
     match cmd {
         "build" => println!(
             "Usage: rsluau build <file|dir> [-o <out>] [OPTIONS]\n\
-             Options: --safety=..., -O0|-O1|-O2, --module, --annotate, --minify, --emit=luau|ast|tokens, --stats"
+             Options: --safety=..., -O0|-O1|-O2, --module, --rojo, --annotate, --minify, --emit=luau|ast|tokens, --stats"
         ),
         "run" => println!(
             "Usage: rsluau run <file> [OPTIONS]\n\

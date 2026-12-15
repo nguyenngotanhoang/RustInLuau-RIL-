@@ -234,7 +234,7 @@ impl<'a> Parser<'a> {
         let is_pub = self.eat(&TokenKind::Pub);
 
         match &self.peek().kind {
-            TokenKind::Fn => self.parse_fn(attrs, is_pub, false).map(Item::Fn),
+            TokenKind::Fn | TokenKind::Async => self.parse_fn(attrs, is_pub, false).map(Item::Fn),
             TokenKind::Struct => self.parse_struct(attrs, is_pub).map(Item::Struct),
             TokenKind::Enum => self.parse_enum(attrs, is_pub).map(Item::Enum),
             TokenKind::Trait => self.parse_trait(attrs, is_pub).map(Item::Trait),
@@ -323,7 +323,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_fn(&mut self, attrs: Vec<Attribute>, is_pub: bool, allow_no_body: bool) -> Option<FnDecl> {
-        let start = self.expect(&TokenKind::Fn, "`fn`");
+        let async_start = if self.check(&TokenKind::Async) {
+            Some(self.advance().span)
+        } else {
+            None
+        };
+        let is_async = async_start.is_some();
+        let fn_sp = self.expect(&TokenKind::Fn, "`fn`");
+        let start = async_start.unwrap_or(fn_sp);
         let (name, _) = self.expect_ident()?;
         let mut generics = self.parse_generics();
         self.expect(&TokenKind::LParen, "`(`");
@@ -350,6 +357,7 @@ impl<'a> Parser<'a> {
         Some(FnDecl {
             attrs,
             is_pub,
+            is_async,
             name,
             generics,
             params,
@@ -992,7 +1000,13 @@ impl<'a> Parser<'a> {
 
             if matches!(
                 self.peek().kind,
-                TokenKind::Fn | TokenKind::Struct | TokenKind::Enum | TokenKind::Const | TokenKind::Type | TokenKind::Use
+                TokenKind::Fn
+                | TokenKind::Async
+                | TokenKind::Struct
+                | TokenKind::Enum
+                | TokenKind::Const
+                | TokenKind::Type
+                | TokenKind::Use
             ) {
                 if let Some(item) = self.parse_item() {
                     stmts.push(Stmt::Item(Box::new(item)));
@@ -1471,6 +1485,14 @@ impl<'a> Parser<'a> {
                 TokenKind::Dot => {
                     self.advance();
                     match self.peek().kind.clone() {
+                        TokenKind::Await => {
+                            let end = self.advance().span;
+                            let span = expr.span.merge(end);
+                            expr = Expr {
+                                kind: ExprKind::Await(Box::new(expr)),
+                                span,
+                            };
+                        }
                         TokenKind::Int(idx, None) => {
                             let end = self.advance().span;
                             let span = expr.span.merge(end);

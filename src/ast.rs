@@ -44,6 +44,7 @@ pub enum Item {
 pub struct FnDecl {
     pub attrs: Vec<Attribute>,
     pub is_pub: bool,
+    pub is_async: bool,
     pub name: String,
     pub generics: Vec<GenericParam>,
     pub params: Vec<Param>,
@@ -315,6 +316,7 @@ pub enum ExprKind {
     },
     Deref(Box<Expr>),
     Try(Box<Expr>), // expr?
+    Await(Box<Expr>), // expr.await
 
     Call {
         callee: Box<Expr>,
@@ -583,6 +585,7 @@ impl SpanRefresher {
             | ExprKind::Ref { expr: x, .. }
             | ExprKind::Deref(x)
             | ExprKind::Try(x)
+            | ExprKind::Await(x)
             | ExprKind::Field { expr: x, .. }
             | ExprKind::TupleIndex { expr: x, .. } => self.refresh_expr(x),
             ExprKind::Binary { left, right, .. }

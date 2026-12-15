@@ -22,6 +22,10 @@ pub(crate) struct PreludeFlags {
     pub str_starts_with: bool,
     pub str_ends_with: bool,
     pub str_parse: bool,
+    pub pcall: bool,
+    pub async_type: bool,
+    pub async_spawn: bool,
+    pub async_await: bool,
 }
 
 impl PreludeFlags {
@@ -41,9 +45,10 @@ impl PreludeFlags {
             p.push('\n');
         }
 
-        let need_result_type = self.result_type || self.result_ok || self.result_err || self.str_parse;
-        let need_ok = self.result_ok || self.str_parse;
-        let need_err = self.result_err || self.str_parse;
+        let need_result_type =
+            self.result_type || self.result_ok || self.result_err || self.str_parse || self.pcall;
+        let need_ok = self.result_ok || self.str_parse || self.pcall;
+        let need_err = self.result_err || self.str_parse || self.pcall;
         if need_result_type {
             p.push_str("export type Result<T, E> = { _tag: \"Ok\", _0: T } | { _tag: \"Err\", _0: E }\n");
         }
@@ -187,6 +192,46 @@ impl PreludeFlags {
             p.push_str("\tif n ~= nil then return _Ok(n) end\n");
             p.push_str("\treturn _Err(\"failed to parse '\" .. s .. \"' as number\")\n");
             p.push_str("end\n\n");
+        }
+        if self.pcall {
+            p.push_str("local function _rs_pcall<T>(fn: () -> T): Result<T, string>\n");
+            p.push_str("\tlocal ok, res = pcall(fn)\n");
+            p.push_str("\tif ok then return _Ok(res) end\n");
+            p.push_str("\treturn _Err(tostring(res))\n");
+            p.push_str("end\n\n");
+        }
+        if self.async_type || self.async_spawn || self.async_await {
+            p.push_str("export type TaskHandle<T> = { done: boolean, ok: boolean, value: T, err: any, waiters: { thread } }\n");
+        }
+        if self.async_spawn {
+            p.push_str("local function _rs_spawn<T>(fn: () -> T): TaskHandle<T>\n");
+            p.push_str("\tlocal handle: TaskHandle<T> = { done = false, ok = false, value = nil :: any, err = nil, waiters = {} }\n");
+            p.push_str("\tlocal function runner()\n");
+            p.push_str("\t\tlocal ok, res = pcall(fn)\n");
+            p.push_str("\t\thandle.ok = ok\n");
+            p.push_str("\t\tif ok then handle.value = res else handle.err = res end\n");
+            p.push_str("\t\thandle.done = true\n");
+            p.push_str("\t\tfor _, w in handle.waiters do\n");
+            p.push_str("\t\t\tcoroutine.resume(w)\n");
+            p.push_str("\t\tend\n");
+            p.push_str("\tend\n");
+            p.push_str("\tlocal co = coroutine.create(runner)\n");
+            p.push_str("\tcoroutine.resume(co)\n");
+            p.push_str("\treturn handle\n");
+            p.push_str("end\n");
+        }
+        if self.async_await {
+            p.push_str("local function _rs_await<T>(handle: TaskHandle<T>): T\n");
+            p.push_str("\tif not handle.done then\n");
+            p.push_str("\t\ttable.insert(handle.waiters, coroutine.running())\n");
+            p.push_str("\t\tcoroutine.yield()\n");
+            p.push_str("\tend\n");
+            p.push_str("\tif not handle.ok then error(handle.err) end\n");
+            p.push_str("\treturn handle.value\n");
+            p.push_str("end\n");
+        }
+        if self.async_type || self.async_spawn || self.async_await {
+            p.push('\n');
         }
 
         p

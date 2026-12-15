@@ -512,6 +512,7 @@ fn collect_fn_refs_in_expr(
         | ExprKind::Ref { expr: e, .. }
         | ExprKind::Deref(e)
         | ExprKind::Try(e)
+        | ExprKind::Await(e)
         | ExprKind::Field { expr: e, .. }
         | ExprKind::TupleIndex { expr: e, .. } => {
             collect_fn_refs_in_expr(e, types, info, owner, subst, out);
@@ -761,7 +762,8 @@ fn scan_bufvec_accesses_in_expr(
         | ExprKind::Cast { expr: e, .. }
         | ExprKind::Ref { expr: e, .. }
         | ExprKind::Deref(e)
-        | ExprKind::Try(e) => {
+        | ExprKind::Try(e)
+        | ExprKind::Await(e) => {
             scan_bufvec_accesses_in_expr(e, idx_var, types, counts, resized);
         }
         ExprKind::Call { callee, args } => {
@@ -1028,6 +1030,7 @@ fn fold_expr(
         | ExprKind::Ref { expr: e, .. }
         | ExprKind::Deref(e)
         | ExprKind::Try(e)
+        | ExprKind::Await(e)
         | ExprKind::Field { expr: e, .. }
         | ExprKind::TupleIndex { expr: e, .. } => {
             fold_expr(e, const_ints, const_floats, propagate_consts, folded)
@@ -1143,6 +1146,7 @@ fn detect_fused_iters_in_expr(expr: &Expr, types: &TypeTable, info: &mut Optimiz
         | ExprKind::Ref { expr: e, .. }
         | ExprKind::Deref(e)
         | ExprKind::Try(e)
+        | ExprKind::Await(e)
         | ExprKind::Field { expr: e, .. }
         | ExprKind::TupleIndex { expr: e, .. } => detect_fused_iters_in_expr(e, types, info),
         ExprKind::Binary { left, right, .. }

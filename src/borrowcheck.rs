@@ -377,7 +377,7 @@ impl<'a> BorrowChecker<'a> {
                 }
             }
 
-            ExprKind::Try(inner) => {
+            ExprKind::Try(inner) | ExprKind::Await(inner) => {
                 self.check_expr(inner, UseContext::Move);
             }
 
@@ -966,6 +966,7 @@ fn collect_idents_in_expr(expr: &Expr, out: &mut HashSet<String>) {
         | ExprKind::Ref { expr: e, .. }
         | ExprKind::Deref(e)
         | ExprKind::Try(e)
+        | ExprKind::Await(e)
         | ExprKind::Field { expr: e, .. }
         | ExprKind::TupleIndex { expr: e, .. } => collect_idents_in_expr(e, out),
         ExprKind::Binary { left, right, .. }

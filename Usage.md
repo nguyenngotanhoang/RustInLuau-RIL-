@@ -64,6 +64,9 @@ rsluau build main.rsluau --minify -o main.min.luau
 # Roblox ModuleScript (`return { ... }` instead of calling `main()`)
 rsluau build examples/05_roblox_combat_module.rsluau --module -o Combat.luau
 
+# Full Rojo project build (`#![server]` -> .server.luau, `#![client]` -> .client.luau, `#![module]` -> .luau)
+rsluau build src/ -o dist/ --rojo
+
 # Inspect internal AST or lexer tokens
 rsluau build main.rsluau --emit=ast
 rsluau build main.rsluau --emit=tokens
@@ -188,25 +191,31 @@ fn step(particles: &mut BufferVec<Particle>, dt: f32) {
 
 At `-O2`, `rsluau` hoists `particles.buf` before the loop and calculates `i * stride` once per iteration, emitting direct `buffer.readf32` / `buffer.writef32` calls.
 
-## Roblox Studio Interop
+## Roblox Studio Interop & Async
 
-Put `#![module]` and `use roblox::*;` at the top of a file to call Roblox APIs directly and export a ModuleScript:
+Put `#![module]`, `#![server]`, or `#![client]` along with `use roblox::*;` at the top of a file to call Roblox services, math types (`Vector2`, `Vector3`, `CFrame`, `Color3`, `UDim2`), GUI classes (`Frame`, `TextLabel`, `TextButton`, `ScrollingFrame`), signals, and `DataStore` directly:
 
 ```rust
-#![module]
+#![server]
 #![safety(strict)]
 
 use roblox::*;
 
-pub fn find_part_damage(name: String, fallback: f64) -> f64 {
-    match workspace.FindFirstChild(name) {
-        Some(part) => part.GetAttribute("Damage"),
-        None => fallback,
+async fn load_profile(user_id: i64) -> Result<String, String> {
+    let store = DATASTORE_SERVICE.GetDataStore("PlayerData");
+    let key = format!("u_{}", user_id);
+    let saved = try_pcall!(store.GetAsync(key))?;
+    match saved {
+        Some(data) => Ok(data),
+        None => Ok("{}"),
     }
 }
 ```
 
-Build with `rsluau build Combat.rsluau --module -o Combat.luau` and sync the output with Rojo or paste it straight into Studio. You can also declare custom Luau/Roblox bindings anywhere with `extern "luau" { ... }`.
+- `async fn` and `.await` compile onto Luau's stackful coroutines (zero state-machine bloat); `spawn!(expr)` launches concurrent work and returns a `TaskHandle<T>` you can `.await`.
+- `pcall_result(|| ...)` and `try_pcall!(...)` wrap Luau `pcall` into `Result<T, String>` so DataStore/HTTP failures work naturally with `?`.
+- Wrap `RBXScriptConnection` in a struct implementing `Drop` so leaving a scope or returning early via `?` calls `:Disconnect()` automatically.
+- Build an entire Rojo tree with `rsluau build src/ -o dist/ --rojo` (or scaffold one with `rsluau init my_game --template=roblox`). See `examples/06_roblox_ui_kit.rsluau` and `examples/07_roblox_async_datastore.rsluau`.
 
 ## Running Tests and Benchmarks
 
