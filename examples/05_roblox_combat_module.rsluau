@@ -1,0 +1,35 @@
+// Example 5: Roblox Studio ModuleScript (`#![module]`) with `use roblox::*;`
+#![module]
+#![safety(strict)]
+
+use roblox::*;
+
+#[derive(Debug, Clone)]
+pub struct HitResult {
+    pub distance: f64,
+    pub direction: Vector3,
+    pub critical: bool,
+}
+
+pub fn compute_hit(origin: Vector3, target: Vector3, base_damage: f64) -> (HitResult, f64) {
+    let delta = target - origin;
+    let dist = delta.Magnitude;
+    let dir = delta.Unit;
+    let crit = dist < 15.0;
+    let final_dmg = if crit { base_damage * 2.0 } else { base_damage };
+    (
+        HitResult {
+            distance: dist,
+            direction: dir,
+            critical: crit,
+        },
+        final_dmg,
+    )
+}
+
+pub fn find_part_damage(name: String, default_dmg: f64) -> f64 {
+    match workspace.FindFirstChild(name) {
+        Some(part) => part.GetAttribute("Damage"),
+        None => default_dmg,
+    }
+}

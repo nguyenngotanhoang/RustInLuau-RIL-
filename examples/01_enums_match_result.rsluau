@@ -1,0 +1,54 @@
+// Example 1: Enums, Pattern Matching (Exhaustive + Guards + Destructuring), Option/Result/?
+#![safety(strict)]
+
+#[derive(Debug, Clone, PartialEq)]
+enum Command {
+    Idle,
+    Move(f64, f64),
+    Attack { target: String, damage: f64 },
+}
+
+fn parse_damage(raw: String) -> Result<f64, String> {
+    let val: f64 = raw.parse()?;
+    if val < 0.0 {
+        return Err("damage cannot be negative");
+    }
+    Ok(val)
+}
+
+fn describe(cmd: &Command) -> String {
+    match cmd {
+        Command::Idle => "standing still",
+        Command::Move(dx, dy) if *dx == 0.0 && *dy == 0.0 => "no movement",
+        Command::Move(dx, dy) => format!("moving by ({:.1}, {:.1})", dx, dy),
+        Command::Attack { target, damage } => {
+            format!("attacking {} for {:.1} dmg", target, damage)
+        }
+    }
+}
+
+fn execute_script(dmg_text: String) -> Result<String, String> {
+    let dmg = parse_damage(dmg_text)?;
+    let cmd = Command::Attack {
+        target: "Boss",
+        damage: dmg * 1.5,
+    };
+    Ok(describe(&cmd))
+}
+
+fn main() {
+    let c1 = Command::Idle;
+    let c2 = Command::Move(3.5, -2.0);
+    println!("c1 = {}", describe(&c1));
+    println!("c2 = {}", describe(&c2));
+
+    match execute_script("40") {
+        Ok(msg) => println!("OK: {}", msg),
+        Err(e) => println!("ERR: {}", e),
+    }
+
+    match execute_script("not_a_number") {
+        Ok(msg) => println!("OK: {}", msg),
+        Err(e) => println!("ERR: {}", e),
+    }
+}

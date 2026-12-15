@@ -1,0 +1,76 @@
+// Example 2: Traits (with default methods!), Generics + Monomorphization, & #[derive]
+#![safety(strict)]
+
+trait Combatant {
+    fn name(&self) -> String;
+    fn hp(&self) -> f64;
+    fn take_damage(&mut self, amount: f64);
+
+    // Default trait method automatically inherited!
+    fn is_alive(&self) -> bool {
+        self.hp() > 0.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Knight {
+    name: String,
+    hp: f64,
+    armor: f64,
+}
+
+impl Combatant for Knight {
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+    fn hp(&self) -> f64 {
+        self.hp
+    }
+    fn take_damage(&mut self, amount: f64) {
+        let reduced = (amount - self.armor).max(1.0);
+        self.hp = (self.hp - reduced).max(0.0);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Slime {
+    hp: f64,
+}
+
+impl Combatant for Slime {
+    fn name(&self) -> String {
+        "Slime"
+    }
+    fn hp(&self) -> f64 {
+        self.hp
+    }
+    fn take_damage(&mut self, amount: f64) {
+        self.hp = (self.hp - amount * 1.25).max(0.0);
+    }
+}
+
+// Generic function monomorphized at compile-time for static dispatch (zero vtable overhead!)
+fn apply_combo<T: Combatant>(target: &mut T, hits: &Vec<f64>) {
+    for dmg in hits.iter() {
+        target.take_damage(dmg);
+    }
+    println!(
+        "{} -> hp={:.1}, alive={}",
+        target.name(),
+        target.hp(),
+        target.is_alive()
+    );
+}
+
+fn main() {
+    let mut k = Knight {
+        name: "Arthur",
+        hp: 100.0,
+        armor: 10.0,
+    };
+    let mut s = Slime { hp: 50.0 };
+    let hits = vec![25.0, 30.0, 15.0];
+
+    apply_combo(&mut k, &hits);
+    apply_combo(&mut s, &hits);
+}

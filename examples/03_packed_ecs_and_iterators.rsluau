@@ -1,0 +1,70 @@
+// Example 3: #[packed] Native Buffer Structs + BufferVec<T> ECS Simulation + Zero-Cost Iterators
+#![safety(ergonomic)]
+
+#[packed]
+#[derive(Copy, Clone, Debug)]
+struct Particle {
+    x: f32,
+    y: f32,
+    z: f32,
+    vx: f32,
+    vy: f32,
+    vz: f32,
+    life: f32,
+    active: u8,
+}
+
+fn main() {
+    let n: usize = 1000;
+    let mut particles: BufferVec<Particle> = BufferVec::with_capacity(n);
+
+    for i in 0..n {
+        let fi = i as f32;
+        particles.push(Particle {
+            x: fi * 0.1,
+            y: 10.0,
+            z: 0.0,
+            vx: 1.5,
+            vy: -0.5,
+            vz: 0.25,
+            life: 5.0,
+            active: 1,
+        });
+    }
+
+    // In-place contiguous Luau buffer updates — ZERO table allocations!
+    let dt: f32 = 0.016;
+    for _step in 0..60 {
+        for i in 0..particles.len() {
+            if particles[i].active == 1 {
+                particles[i].x += particles[i].vx * dt;
+                particles[i].y += particles[i].vy * dt;
+                particles[i].z += particles[i].vz * dt;
+                particles[i].life -= dt;
+                if particles[i].life <= 0.0 {
+                    particles[i].active = 0;
+                }
+            }
+        }
+    }
+
+    println!(
+        "Particle[0] after 60 steps: x={:.3}, y={:.3}, life={:.3}",
+        particles[0].x, particles[0].y, particles[0].life
+    );
+
+    // Zero-cost fused iterator pipeline -> compiles to 1 flat native Luau loop!
+    let even_sq_sum: i32 = (1..=100)
+        .filter(|x| x % 2 == 0)
+        .map(|x| x * x)
+        .sum();
+    println!("Fused sum of even squares 1..=100 = {}", even_sq_sum);
+
+    let nums = vec![3, 10, 7, 22, 15, 8];
+    let doubled_big: Vec<i32> = nums
+        .iter()
+        .filter(|n| n >= 10)
+        .map(|n| n * 2)
+        .collect();
+    println!("Doubled >= 10: {:?}", doubled_big);
+}

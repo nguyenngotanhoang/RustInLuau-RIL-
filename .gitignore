@@ -1,0 +1,36 @@
+# Rust build artifacts (keep Cargo.lock tracked since rsluau ships a CLI binary)
+/target/
+**/*.rs.bk
+*.pdb
+
+# Compiled RustInLuau outputs & debug dumps
+/dist/
+*.luau
+*.ast.txt
+*.tokens.txt
+
+# Luau profiler / coverage / trace artifacts
+coverage.out
+profile.out
+callgrind.out
+trace.json
+
+# Roblox Studio place/model build artifacts
+*.rbxl
+*.rbxlx
+*.rbxm
+*.rbxmx
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Local env & logs
+.env
+.env.*
+*.log

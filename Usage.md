@@ -1,0 +1,218 @@
+# Usage Guide
+
+Everything you need to build `rsluau`, compile `.rsluau` files to Luau, and work with either the standalone Luau CLI or Roblox Studio.
+
+## Requirements
+
+- Rust toolchain (`rustc` 1.75+ and `cargo`); `rsluau` has zero external crate dependencies, so builds stay fast and offline-friendly.
+- `luau` and `luau-analyze` in your `PATH` (only needed for `rsluau run`, `rsluau bench`, `rsluau repl`, and `--luau-analyze`).
+
+## Building `rsluau`
+
+Clone the repo and compile a release binary:
+
+```bash
+cargo build --release
+```
+
+That puts the binary at `target/release/rsluau`. Copy it somewhere on your `PATH` (like `~/.local/bin/rsluau`) if you want to call `rsluau` from anywhere.
+
+If you're compiling on Android inside `/sdcard` (which is mounted `noexec`), point Cargo's target directory at internal storage instead:
+
+```bash
+CARGO_TARGET_DIR="$HOME/.cache/cargo-target/RustInLuau" cargo build --release
+cp "$HOME/.cache/cargo-target/RustInLuau/release/rsluau" "$PREFIX/bin/rsluau"
+```
+
+## Quick Start
+
+Try running the bundled examples in `examples/`:
+
+```bash
+# Enums, exhaustive match, guards, Result & ?
+rsluau run examples/01_enums_match_result.rsluau
+
+# Traits with default methods, generics, static dispatch
+rsluau run examples/02_traits_generics.rsluau --time
+
+# #[packed] BufferVec ECS loop + fused iterators
+rsluau run examples/03_packed_ecs_and_iterators.rsluau --stats
+
+# Deterministic RAII Drop cleanup (including on ? early returns)
+rsluau run examples/04_raii_drop.rsluau
+
+# Inspect the generated --!strict --!native Luau right in your terminal
+rsluau inspect examples/03_packed_ecs_and_iterators.rsluau --annotate --stats
+```
+
+## CLI Commands
+
+### `rsluau build <file|dir>`
+
+Compiles a single `.rsluau` file or recursively compiles every `.rsluau` file inside a directory.
+
+```bash
+# Single file
+rsluau build main.rsluau -o main.luau
+
+# Whole folder -> dist/
+rsluau build src/ -o dist/ -O2
+
+# Compact output (strips comments and blank lines)
+rsluau build main.rsluau --minify -o main.min.luau
+
+# Roblox ModuleScript (`return { ... }` instead of calling `main()`)
+rsluau build examples/05_roblox_combat_module.rsluau --module -o Combat.luau
+
+# Inspect internal AST or lexer tokens
+rsluau build main.rsluau --emit=ast
+rsluau build main.rsluau --emit=tokens
+```
+
+Optimization levels:
+- `-O0`: skips DCE, constant folding, and loop buffer hoisting.
+- `-O1`: turns on constant folding, algebraic simplification, and dead-code elimination.
+- `-O2` (default): adds scalar constant propagation and `BufferVec` loop hoisting.
+
+### `rsluau run <file>`
+
+Compiles to a temporary `.luau` file and executes it with `luau --codegen` by default.
+
+```bash
+rsluau run main.rsluau --time --stats
+rsluau run main.rsluau --vm   # run on the standard Luau VM instead of --codegen
+```
+
+### `rsluau check <file|dir>`
+
+Runs the type checker and borrow checker without writing an output file.
+
+```bash
+# Verify both rsluau and Luau's own strict type checker
+rsluau check examples/03_packed_ecs_and_iterators.rsluau --luau-analyze
+
+# Test one file against all three safety modes at once
+rsluau check examples/01_enums_match_result.rsluau --all-modes
+```
+
+### `rsluau inspect <file>`
+
+Prints syntax-highlighted Luau to stdout without creating files. Pass `--annotate` to include comments showing packed struct layouts, monomorphized specializations, hoisted loops, and fused iterators.
+
+```bash
+rsluau inspect examples/03_packed_ecs_and_iterators.rsluau --annotate
+rsluau inspect examples/03_packed_ecs_and_iterators.rsluau --no-color > out.luau
+```
+
+### `rsluau watch <file|dir>`
+
+Watches files for changes and automatically rebuilds (and optionally re-runs or checks with `luau-analyze`):
+
+```bash
+rsluau watch examples/03_packed_ecs_and_iterators.rsluau --run
+rsluau watch src/ -o dist/ --luau-analyze
+```
+
+### `rsluau bench <file>`
+
+Times repeated runs under `luau --codegen` and optionally compares against the plain VM:
+
+```bash
+rsluau bench examples/03_packed_ecs_and_iterators.rsluau --runs=5 --compare-vm
+```
+
+### `rsluau repl`
+
+Interactive playground for testing expressions and checking how they compile to Luau:
+
+```bash
+rsluau repl --safety=strict
+```
+
+Inside the REPL:
+- `:safety <easy|ergonomic|strict>` switches safety mode mid-session.
+- `:luau <expr>` prints the compiled Luau without running it.
+- `:explain <E0001..E0027>` prints a detailed guide for any error code.
+- `:clear` resets session bindings, and `:quit` exits.
+
+### `rsluau explain [CODE|--list]`
+
+```bash
+rsluau explain --list
+rsluau explain E0021
+```
+
+### `rsluau init <dir>`
+
+Scaffolds a starter project with `rsluau.toml` (`--template=cli`, `roblox`, or `ecs`):
+
+```bash
+rsluau init my_game --template=roblox
+rsluau init particles --template=ecs
+```
+
+## Safety Modes
+
+Set the safety mode either with a top-of-file directive or via `--safety=...` on the CLI (CLI overrides the file directive):
+
+```rust
+#![safety(easy)]      // static types, let/mut, Option/Result/?, exhaustive match
+#![safety(ergonomic)] // default: adds ownership & use-after-move checks (E0020)
+#![safety(strict)]    // adds &T / &mut T borrow checker with NLL (E0021..E0027)
+```
+
+## Fast Contiguous Memory with `#[packed]` and `BufferVec<T>`
+
+Mark plain numeric/bool structs with `#[packed]` to store them directly inside a Luau `buffer`:
+
+```rust
+#[packed]
+#[derive(Copy, Clone)]
+struct Particle {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    active: u8,
+}
+
+fn step(particles: &mut BufferVec<Particle>, dt: f32) {
+    for i in 0..particles.len() {
+        if particles[i].active == 1 {
+            particles[i].x += particles[i].vx * dt;
+            particles[i].y += particles[i].vy * dt;
+        }
+    }
+}
+```
+
+At `-O2`, `rsluau` hoists `particles.buf` before the loop and calculates `i * stride` once per iteration, emitting direct `buffer.readf32` / `buffer.writef32` calls.
+
+## Roblox Studio Interop
+
+Put `#![module]` and `use roblox::*;` at the top of a file to call Roblox APIs directly and export a ModuleScript:
+
+```rust
+#![module]
+#![safety(strict)]
+
+use roblox::*;
+
+pub fn find_part_damage(name: String, fallback: f64) -> f64 {
+    match workspace.FindFirstChild(name) {
+        Some(part) => part.GetAttribute("Damage"),
+        None => fallback,
+    }
+}
+```
+
+Build with `rsluau build Combat.rsluau --module -o Combat.luau` and sync the output with Rojo or paste it straight into Studio. You can also declare custom Luau/Roblox bindings anywhere with `extern "luau" { ... }`.
+
+## Running Tests and Benchmarks
+
+```bash
+cargo test
+bash benchmarks/run_benchmarks.sh
+```
+
+Every integration test compiles `.rsluau`, verifies 0 errors and 0 warnings in `luau-analyze`, and checks that `luau` (VM) and `luau --codegen` produce identical output.

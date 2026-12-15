@@ -1,0 +1,17 @@
+[package]
+name = "rsluau"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/nguyenngotanhoang/RustInLuau-RIL-"
+description = "RustInLuau — A Rust-to-Luau compiler targeting --!strict --!native Luau & Roblox Studio with progressive safety modes"
+
+[dependencies]
+
+[[bin]]
+name = "rsluau"
+path = "src/main.rs"
+
+[lib]
+name = "rsluau"
+path = "src/lib.rs"

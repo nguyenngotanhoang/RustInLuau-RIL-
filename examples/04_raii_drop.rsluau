@@ -1,0 +1,30 @@
+// Example 4: Deterministic RAII Drop Cleanup (even on early return or `?` error!)
+#![safety(strict)]
+
+struct ScopeGuard {
+    label: String,
+}
+
+impl Drop for ScopeGuard {
+    fn drop(&mut self) {
+        println!("[drop] releasing {}", self.label);
+    }
+}
+
+fn process_job(should_fail: bool) -> Result<i32, String> {
+    let _g1 = ScopeGuard { label: "lock_A" };
+    let _g2 = ScopeGuard { label: "conn_B" };
+    if should_fail {
+        let err_res: Result<i32, String> = Err("network timeout");
+        let _v = err_res?;
+    }
+    println!("job succeeded!");
+    Ok(42)
+}
+
+fn main() {
+    let r1 = process_job(false);
+    println!("r1 = {:?}", r1);
+    let r2 = process_job(true);
+    println!("r2 = {:?}", r2);
+}
