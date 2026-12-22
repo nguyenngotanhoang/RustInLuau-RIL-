@@ -10,6 +10,7 @@ pub enum OptLevel {
     O0 = 0,
     O1 = 1,
     O2 = 2,
+    O3 = 3,
 }
 
 impl OptLevel {
@@ -18,6 +19,7 @@ impl OptLevel {
             "0" | "O0" | "o0" => Some(Self::O0),
             "1" | "O1" | "o1" => Some(Self::O1),
             "2" | "O2" | "o2" => Some(Self::O2),
+            "3" | "O3" | "o3" => Some(Self::O3),
             _ => None,
         }
     }
@@ -33,6 +35,7 @@ pub enum IterSource {
         start: Expr,
         end: Expr,
         inclusive: bool,
+        step: i64,
     },
     Slice {
         expr: Expr,
@@ -75,6 +78,112 @@ pub struct FusedIterPlan {
     pub source: IterSource,
     pub stages: Vec<IterStage>,
     pub consumer: IterConsumer,
+}
+
+fn small_int(expr: &Expr) -> Option<i64> {
+    match expr.kind {
+        ExprKind::Int(n, _) if i32::try_from(n).is_ok() => Some(n),
+        _ => None,
+    }
+}
+
+fn divisibility_filter(param: &str, pred: &Expr) -> Option<i64> {
+    let ExprKind::Binary { op: BinOp::Eq, left, right } = &pred.kind else {
+        return None;
+    };
+    let rem = if small_int(right) == Some(0) {
+        left
+    } else if small_int(left) == Some(0) {
+        right
+    } else {
+        return None;
+    };
+    let ExprKind::Binary { op: BinOp::Rem, left, right } = &rem.kind else {
+        return None;
+    };
+    if !matches!(&left.kind, ExprKind::Ident(name) if name == param) {
+        return None;
+    }
+    small_int(right).filter(|n| *n > 0)
+}
+
+impl FusedIterPlan {
+    fn bounds(&self) -> Option<(i64, i64, i64)> {
+        let IterSource::Range { start, end, inclusive, step } = &self.source else {
+            return None;
+        };
+        Some((small_int(start)?, small_int(end)? - i64::from(!inclusive), *step))
+    }
+
+    fn specialize_range(&mut self) -> bool {
+        let Some((mut first, mut last, mut stride)) = self.bounds() else {
+            return false;
+        };
+        let mut consumed = 0;
+        for stage in &self.stages {
+            if first > last {
+                break;
+            }
+            match stage {
+                IterStage::Filter { param, pred } if stride == 1 => {
+                    let Some(k) = divisibility_filter(param, pred) else {
+                        break;
+                    };
+                    stride = k;
+                    first += (-first).rem_euclid(k);
+                }
+                IterStage::Skip(n) => {
+                    let Some(skip) = small_int(n).filter(|n| *n >= 0) else {
+                        break;
+                    };
+                    first += skip * stride;
+                }
+                IterStage::Take(n) => {
+                    let Some(take) = small_int(n).filter(|n| *n >= 0) else {
+                        break;
+                    };
+                    last = last.min(first + (take - 1) * stride);
+                }
+                _ => break,
+            }
+            consumed += 1;
+        }
+        if consumed == 0 {
+            return false;
+        }
+        if first > last {
+            (first, last) = (0, -1);
+        }
+        if let IterSource::Range { start, end, inclusive, step } = &mut self.source {
+            start.kind = ExprKind::Int(first, None);
+            end.kind = ExprKind::Int(last, None);
+            *inclusive = true;
+            *step = stride;
+        }
+        self.stages.drain(..consumed);
+        true
+    }
+
+    pub(crate) fn static_reduction(&self) -> Option<i64> {
+        if !self.stages.is_empty() {
+            return None;
+        }
+        let (first, last, step) = self.bounds()?;
+        let count = if first > last { 0 } else { (last - first) / step + 1 };
+        match self.consumer {
+            IterConsumer::Count => Some(count),
+            IterConsumer::Sum if count == 0 => Some(0),
+            IterConsumer::Sum => {
+                let final_value = first + (count - 1) * step;
+                let max_abs = first.abs().max(final_value.abs());
+                if count.checked_mul(max_abs)? >= 1 << 53 {
+                    return None;
+                }
+                Some((first + final_value) * count / 2)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +233,7 @@ pub struct OptStats {
     pub packed_structs: usize,
     pub dead_fns_eliminated: usize,
     pub loops_hoisted: usize,
+    pub ranges_specialized: usize,
 }
 
 pub fn optimize_program(
@@ -265,6 +375,14 @@ pub fn optimize_program(
     for mf in &info.monomorphized_fns.clone() {
         if let Some(body) = &mf.decl.body {
             detect_fused_iters_in_block(body, types, &mut info);
+        }
+    }
+
+    if opt_level >= OptLevel::O3 {
+        for plan in info.fused_iters.values_mut() {
+            if plan.specialize_range() || plan.static_reduction().is_some() {
+                info.stats.ranges_specialized += 1;
+            }
         }
     }
 
@@ -1346,6 +1464,7 @@ fn unwind_iter_chain(
             start: (**s).clone(),
             end: (**e).clone(),
             inclusive: *inclusive,
+            step: 1,
         }),
         ExprKind::MethodCall {
             receiver,

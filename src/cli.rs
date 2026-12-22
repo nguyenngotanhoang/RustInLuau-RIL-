@@ -118,10 +118,12 @@ fn parse_flags(args: &[String]) -> CommonFlags {
             f.opts.opt_level = OptLevel::O1;
         } else if a == "-O2" || a == "--release" {
             f.opts.opt_level = OptLevel::O2;
+        } else if a == "-O3" {
+            f.opts.opt_level = OptLevel::O3;
         } else if let Some(val) = a.strip_prefix("--opt-level=") {
             match OptLevel::parse(val) {
                 Some(lv) => f.opts.opt_level = lv,
-                None => fatal(&format!("invalid opt-level `{}` (expected: 0, 1, 2)", val)),
+                None => fatal(&format!("invalid opt-level `{}` (expected: 0, 1, 2, 3)", val)),
             }
         } else if let Some(val) = a.strip_prefix("--emit=") {
             match EmitKind::parse(val) {
@@ -1061,7 +1063,7 @@ fn compile_file_or_exit(path: &Path, opts: &CompileOptions, color: bool) -> Comp
 
 fn print_stats(res: &CompileOutput, color: bool) {
     eprintln!(
-        "{} safety={} | -O{} | {:.2}ms | folded={} | mono={} | fused_iters={} | hoisted_loops={} | dce_pruned={} | packed={}",
+        "{} safety={} | -O{} | {:.2}ms | folded={} | mono={} | fused_iters={} | specialized_ranges={} | hoisted_loops={} | dce_pruned={} | packed={}",
         paint(color, "1;36", "[rsluau]"),
         res.safety_used,
         res.opt_level.as_num(),
@@ -1069,6 +1071,7 @@ fn print_stats(res: &CompileOutput, color: bool) {
         res.stats.constants_folded,
         res.stats.generics_monomorphized,
         res.stats.iterators_fused,
+        res.stats.ranges_specialized,
         res.stats.loops_hoisted,
         res.stats.dead_fns_eliminated,
         res.stats.packed_structs
@@ -1204,7 +1207,7 @@ fn print_main_help() {
            init    <dir>        Scaffold starter project (`--template=cli|roblox|ecs`)\n\n\
          \x1b[1mGLOBAL OPTIONS:\x1b[0m\n  \
            --safety=<easy|ergonomic|strict>  Progressive safety level (default: ergonomic)\n  \
-           -O0 | -O1 | -O2                   Optimization level (default: -O2)\n  \
+           -O0 | -O1 | -O2 | -O3             Optimization level (default: -O2)\n  \
            --annotate                        Add learning comments in generated Luau\n  \
            --minify                          Strip comments/blank lines for compact output\n  \
            --module                          Emit Roblox ModuleScript (`return {{ ... }}`)\n  \
@@ -1221,11 +1224,11 @@ fn print_cmd_help(cmd: &str) {
     match cmd {
         "build" => println!(
             "Usage: rsluau build <file|dir> [-o <out>] [OPTIONS]\n\
-             Options: --safety=..., -O0|-O1|-O2, --module, --rojo, --annotate, --minify, --emit=luau|ast|tokens, --stats"
+             Options: --safety=..., -O0|-O1|-O2|-O3, --module, --rojo, --annotate, --minify, --emit=luau|ast|tokens, --stats"
         ),
         "run" => println!(
             "Usage: rsluau run <file> [OPTIONS]\n\
-             Options: --codegen (default), --vm, --time, --safety=..., -O0|-O1|-O2, --stats"
+             Options: --codegen (default), --vm, --time, --safety=..., -O0|-O1|-O2|-O3, --stats"
         ),
         "check" => println!(
             "Usage: rsluau check <file|dir> [OPTIONS]\n\
@@ -1233,15 +1236,15 @@ fn print_cmd_help(cmd: &str) {
         ),
         "inspect" => println!(
             "Usage: rsluau inspect <file> [OPTIONS]\n\
-             Options: --safety=..., -O0|-O1|-O2, --annotate, --minify, --emit=luau|ast|tokens, --stats, --no-color"
+             Options: --safety=..., -O0|-O1|-O2|-O3, --annotate, --minify, --emit=luau|ast|tokens, --stats, --no-color"
         ),
         "watch" => println!(
             "Usage: rsluau watch <file|dir> [-o <out>] [OPTIONS]\n\
-             Options: --run, --codegen|--vm, --luau-analyze, --rojo, --safety=..., -O0|-O1|-O2"
+             Options: --run, --codegen|--vm, --luau-analyze, --rojo, --safety=..., -O0|-O1|-O2|-O3"
         ),
         "bench" => println!(
             "Usage: rsluau bench <file> [OPTIONS]\n\
-             Options: --runs=N (default 5), --compare-vm, --safety=..., -O0|-O1|-O2"
+             Options: --runs=N (default 5), --compare-vm, --safety=..., -O0|-O1|-O2|-O3"
         ),
         "repl" => println!(
             "Usage: rsluau repl [--safety=easy|ergonomic|strict]\n\

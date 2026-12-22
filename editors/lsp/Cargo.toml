@@ -1,0 +1,13 @@
+[package]
+name = "rsluau-lsp"
+version = "0.2.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+rust-version = "1.85"
+
+[dependencies]
+rsluau = { path = "../.." }
+lsp-server = "0.7"
+serde_json = "1"
+url = "2"

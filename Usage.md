@@ -76,6 +76,15 @@ Optimization levels:
 - `-O0`: skips DCE, constant folding, and loop buffer hoisting.
 - `-O1`: turns on constant folding, algebraic simplification, and dead-code elimination.
 - `-O2` (default): adds scalar constant propagation and `BufferVec` loop hoisting.
+- `-O3` opts into range specialization. For integer ranges with constant bounds that fit in `i32`, the compiler can fold leading `skip` and `take` calls into the loop limits. A leading divisibility check such as `.filter(|x| x % 4 == 0)` can become a loop with step 4. Remaining stages keep their original order.
+
+A pure range ending in `count()` or `sum()` can become a constant. The sum optimization requires a bound on every partial sum within Luau's exact integer range. Dynamic bounds and unsupported predicates keep the ordinary fused loop. The Luau header stays at `--!optimize 2`.
+
+```bash
+rsluau build examples/03_packed_ecs_and_iterators.rsluau -O3 --stats -o dist/particles.luau
+```
+
+The `specialized_ranges` counter reports how many iterator pipelines used these optimizations. `--opt-level=3` is equivalent to `-O3`. The default and `--release` still select `-O2`.
 
 ### `rsluau run <file>`
 
@@ -230,6 +239,19 @@ Choose one script kind per file. Error `E0010` flags calls and properties used o
 
 Modules and files without an explicit side can run in either context. The checker skips this rule for them.
 
+## Optional language server
+
+Build the separate editor package with Rust 1.85 or later. Its dependencies are isolated from the compiler package.
+
+```bash
+cargo build --locked --release --manifest-path editors/lsp/Cargo.toml
+cargo test --locked --manifest-path editors/lsp/Cargo.toml
+```
+
+Point a standard LSP client at `editors/lsp/target/release/rsluau-lsp` (add `.exe` on Windows). Use stdio transport and associate `*.rsluau` files with the language ID `rsluau`.
+
+The server checks the full text on open and change. Completion, hover, go-to-definition and the document outline use top-level names in the active file. Navigation matches names and can be ambiguous when a local binding shadows a declaration. Imported modules are read from disk. Save dependency changes before editing the entry file. A VS Code client extension is not bundled.
+
 ## Running Tests and Benchmarks
 
 ```bash
@@ -237,4 +259,4 @@ cargo test
 bash benchmarks/run_benchmarks.sh
 ```
 
-Runtime tests compare Luau VM and native output after running `luau-analyze`. Selected regression cases run at all three optimization levels. Other tests check diagnostics, generated code and file changes through the watch CLI.
+Runtime tests compare Luau VM and native output after running `luau-analyze`. Selected regression cases run at all four optimization levels. Other tests check diagnostics, generated code and file changes through the watch CLI.

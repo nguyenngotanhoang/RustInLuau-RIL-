@@ -1,10 +1,20 @@
-use crate::ast::ExprKind;
+use crate::ast::{Expr, ExprKind};
 use crate::optimize::{FusedIterPlan, IterConsumer, IterSource, IterStage};
 use crate::types::{PackedPrim, Type};
 
 use super::{format_minus_one, is_simple_inline_expr, restore_rename, LuauCodegen};
 
 impl<'a> LuauCodegen<'a> {
+    fn iter_bound(&mut self, expr: &Expr, capture: bool) -> String {
+        let value = self.emit_expr(expr);
+        if !capture && matches!(expr.kind, ExprKind::Int(..)) {
+            return value;
+        }
+        let bound = self.fresh_tmp("bound");
+        self.writeln(&format!("local {}: number = {}", bound, value));
+        bound
+    }
+
     /// Emits a zero-cost fused iterator pipeline as ONE flat, native Luau `for` loop:
     /// - Zero intermediate arrays
     /// - Zero closures
@@ -17,13 +27,99 @@ impl<'a> LuauCodegen<'a> {
         target: Option<&str>,
         result_ty: &Type,
     ) {
+        if self.opts.opt_level == crate::optimize::OptLevel::O3 {
+            if let Some(n) = plan.static_reduction() {
+                if let Some(t) = target {
+                    self.writeln(&format!("local {}: number = {}", t, n));
+                }
+                return;
+            }
+        }
         if self.opts.annotate && !self.opts.minify {
             self.writeln("-- [rsluau] zero-cost fused iterator (1 flat loop, 0 closures/tables)");
         }
-        let acc_var = target.map(|s| s.to_string());
-        let has_take = plan.stages.iter().any(|s| matches!(s, IterStage::Take(_)));
-        let has_skip = plan.stages.iter().any(|s| matches!(s, IterStage::Skip(_)));
-        let has_enum = plan.stages.iter().any(|s| matches!(s, IterStage::Enumerate));
+        let mut item_expr = self.fresh_tmp("it");
+        let (header, load) = match &plan.source {
+            IterSource::Range {
+                start,
+                end,
+                inclusive,
+                step,
+            } => {
+                let empty = matches!((&start.kind, &end.kind),
+                    (ExprKind::Int(a, _), ExprKind::Int(b, _)) if a > b || (!inclusive && a == b));
+                let start = self.iter_bound(start, empty);
+                let upper = self.iter_bound(end, false);
+                let last = if *inclusive {
+                    upper
+                } else {
+                    format_minus_one(end, &upper)
+                };
+                let stride = if *step == 1 {
+                    String::new()
+                } else {
+                    format!(", {}", step)
+                };
+                (
+                    format!("for {} = {}, {}{} do", item_expr, start, last, stride),
+                    None,
+                )
+            }
+            IterSource::Slice {
+                expr,
+                is_buffer_vec,
+                elem_ty,
+            } => {
+                let mut src = self.emit_expr(expr);
+                if !matches!(expr.kind, ExprKind::Ident(_)) || target == Some(src.as_str()) {
+                    let tmp = self.fresh_tmp("src");
+                    self.writeln(&format!("local {} = {}", tmp, src));
+                    src = tmp;
+                }
+                let idx = self.fresh_tmp("i");
+                if *is_buffer_vec {
+                    let read = if let Some(prim) = PackedPrim::from_type(elem_ty) {
+                        self.prelude.bufvec_type = true;
+                        let buf = self.fresh_tmp("buf");
+                        self.writeln(&format!("local {}: buffer = {}.buf", buf, src));
+                        let (sz, _) = prim.size_align();
+                        format!("{}({}, {} * {})", prim.luau_read_fn(), buf, idx, sz)
+                    } else {
+                        self.prelude.bufvec_get_struct = true;
+                        format!("_rs_bufvec_get_struct({}, {})", src, idx)
+                    };
+                    (format!("for {} = 0, {}.len - 1 do", idx, src), Some(read))
+                } else {
+                    (
+                        format!("for {} = 1, #{} do", idx, src),
+                        Some(format!("{}[{}]", src, idx)),
+                    )
+                }
+            }
+        };
+        let mut counters = Vec::with_capacity(plan.stages.len());
+        let mut exhausted = Vec::new();
+        for stage in &plan.stages {
+            let (counter, value) = match stage {
+                IterStage::Skip(n) => (self.fresh_tmp("skip"), self.emit_expr(n)),
+                IterStage::Take(n) => {
+                    let remaining = self.fresh_tmp("take");
+                    exhausted.push(format!("{} <= 0", remaining));
+                    (remaining, self.emit_expr(n))
+                }
+                IterStage::Enumerate => (self.fresh_tmp("enum"), "0".to_string()),
+                _ => {
+                    counters.push(String::new());
+                    continue;
+                }
+            };
+            self.writeln(&format!("local {}: number = {}", counter, value));
+            counters.push(counter);
+        }
+        let acc_var = target.map(str::to_owned).or_else(|| {
+            (!matches!(plan.consumer, IterConsumer::ForEach { .. }))
+                .then(|| self.fresh_tmp("discard"))
+        });
 
         match &plan.consumer {
             IterConsumer::Sum | IterConsumer::Count => {
@@ -77,88 +173,13 @@ impl<'a> LuauCodegen<'a> {
             IterConsumer::ForEach { .. } => {}
         }
 
-        let skip_var = if has_skip {
-            let v = self.fresh_tmp("skip");
-            self.writeln(&format!("local {}: number = 0", v));
-            Some(v)
-        } else {
-            None
-        };
-        let take_var = if has_take {
-            let v = self.fresh_tmp("taken");
-            self.writeln(&format!("local {}: number = 0", v));
-            Some(v)
-        } else {
-            None
-        };
-        let enum_var = if has_enum {
-            let v = self.fresh_tmp("enum");
-            self.writeln(&format!("local {}: number = 0", v));
-            Some(v)
-        } else {
-            None
-        };
-
-        // Loop header
-        let mut item_expr = self.fresh_tmp("it");
-        match &plan.source {
-            IterSource::Range {
-                start,
-                end,
-                inclusive,
-            } => {
-                let s = self.emit_expr(start);
-                let e = self.emit_expr(end);
-                if *inclusive {
-                    self.writeln(&format!("for {} = {}, {} do", item_expr, s, e));
-                } else {
-                    self.writeln(&format!("for {} = {}, {} do", item_expr, s, format_minus_one(end, &e)));
-                }
-                self.indent += 1;
-            }
-            IterSource::Slice {
-                expr,
-                is_buffer_vec,
-                elem_ty,
-            } => {
-                let src = self.emit_expr(expr);
-                let src_var = if matches!(expr.kind, ExprKind::Ident(_)) {
-                    src
-                } else {
-                    let tmp = self.fresh_tmp("src");
-                    self.writeln(&format!("local {} = {}", tmp, src));
-                    tmp
-                };
-                let idx_var = self.fresh_tmp("i");
-                if *is_buffer_vec {
-                    self.prelude.bufvec_type = true;
-                    let buf_var = self.fresh_tmp("buf");
-                    self.writeln(&format!("local {}: buffer = {}.buf", buf_var, src_var));
-                    self.writeln(&format!("for {} = 0, {}.len - 1 do", idx_var, src_var));
-                    self.indent += 1;
-                    if let Some(prim) = PackedPrim::from_type(elem_ty) {
-                        let (sz, _) = prim.size_align();
-                        self.writeln(&format!(
-                            "local {} = {}({}, {} * {})",
-                            item_expr,
-                            prim.luau_read_fn(),
-                            buf_var,
-                            idx_var,
-                            sz
-                        ));
-                    } else {
-                        self.prelude.bufvec_get_struct = true;
-                        self.writeln(&format!(
-                            "local {} = _rs_bufvec_get_struct({}, {})",
-                            item_expr, src_var, idx_var
-                        ));
-                    }
-                } else {
-                    self.writeln(&format!("for {} = 1, #{} do", idx_var, src_var));
-                    self.indent += 1;
-                    self.writeln(&format!("local {} = {}[{}]", item_expr, src_var, idx_var));
-                }
-            }
+        self.writeln(&header);
+        self.indent += 1;
+        if !exhausted.is_empty() {
+            self.writeln(&format!("if {} then break end", exhausted.join(" or ")));
+        }
+        if let Some(value) = load {
+            self.writeln(&format!("local {} = {}", item_expr, value));
         }
 
         // Adapter stages (with inline-map optimization for final simple `.map()`)
@@ -170,16 +191,12 @@ impl<'a> LuauCodegen<'a> {
 
         for (s_idx, stage) in plan.stages.iter().enumerate() {
             match stage {
-                IterStage::Skip(n_expr) => {
-                    let nv = self.emit_expr(n_expr);
-                    let sv = skip_var.as_ref().unwrap();
-                    self.writeln(&format!("if {} < {} then {} += 1; continue end", sv, nv, sv));
+                IterStage::Skip(_) => {
+                    let sv = &counters[s_idx];
+                    self.writeln(&format!("if {} > 0 then {} -= 1; continue end", sv, sv));
                 }
-                IterStage::Take(n_expr) => {
-                    let nv = self.emit_expr(n_expr);
-                    let tv = take_var.as_ref().unwrap();
-                    self.writeln(&format!("if {} >= {} then break end", tv, nv));
-                    self.writeln(&format!("{} += 1", tv));
+                IterStage::Take(_) => {
+                    self.writeln(&format!("{} -= 1", counters[s_idx]));
                 }
                 IterStage::Filter { param, pred } => {
                     let prev = self.var_renames.insert(param.clone(), item_expr.clone());
@@ -201,7 +218,7 @@ impl<'a> LuauCodegen<'a> {
                     }
                 }
                 IterStage::Enumerate => {
-                    let ev = enum_var.as_ref().unwrap();
+                    let ev = &counters[s_idx];
                     let next_item = self.fresh_tmp("en");
                     self.writeln(&format!(
                         "local {} = {{ _0 = {}, _1 = {} }}",
@@ -243,7 +260,9 @@ impl<'a> LuauCodegen<'a> {
             } => {
                 if let Some(t) = &acc_var {
                     let prev_a = self.var_renames.insert(acc_param.clone(), t.clone());
-                    let prev_i = self.var_renames.insert(item_param.clone(), item_expr.clone());
+                    let prev_i = self
+                        .var_renames
+                        .insert(item_param.clone(), item_expr.clone());
                     let res = self.emit_expr(body);
                     restore_rename(&mut self.var_renames, item_param, prev_i);
                     restore_rename(&mut self.var_renames, acc_param, prev_a);

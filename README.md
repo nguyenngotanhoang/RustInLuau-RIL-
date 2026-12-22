@@ -31,6 +31,10 @@ It's not a drop-in `rustc` replacement, and you can't pull arbitrary crates off 
 
 For installation, CLI commands (`build`, `run`, `inspect`, `watch`, `bench`, `repl`, `check`, `explain`, `init`), and examples, head to [Usage.md](./Usage.md).
 
+## Optional tools
+
+Use [the optimization guide](./Usage.md) for `-O3` range specialization and [the editor setup](./Usage.md#optional-language-server) for `rsluau-lsp`. The [benchmark comparison](./benchmarks/BENCHMARKS.md#range-specialization-on-x86_64) includes the raw measurements.
+
 ## License
 
 Apache-2.0. See [LICENSE](./LICENSE).

@@ -143,7 +143,7 @@ impl<'a> LuauCodegen<'a> {
         if self.opts.directives.native {
             out.push_str("--!native\n");
         }
-        let _ = writeln!(out, "--!optimize {}", self.opts.opt_level.as_num());
+        let _ = writeln!(out, "--!optimize {}", self.opts.opt_level.as_num().min(2));
         if !self.opts.minify {
             let _ = writeln!(
                 out,

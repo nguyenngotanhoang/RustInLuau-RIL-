@@ -614,7 +614,7 @@ fn test_roblox_ui_kit_and_async_datastore_compile_cleanly() {
 
 
 fn assert_all_levels(src: &str, expected: &str) {
-    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2, OptLevel::O3] {
         let stdout = compile_at_level(src, SafetyMode::Strict, true, level);
         assert_eq!(stdout.trim_end(), expected, "{level:?}");
     }
@@ -709,7 +709,7 @@ fn main() {
     println!("{} {} {}", (-9223372036854775807 - 1) / -1, x % -1, -x);
 }
 "#;
-    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2, OptLevel::O3] {
         let opts = CompileOptions { opt_level: level, ..Default::default() };
         let out = compile_source("limits.rsluau", src, None, &opts);
         assert!(!out.diagnostics.has_errors(), "{}", out.diagnostics.render_all(&out.sources, false));
