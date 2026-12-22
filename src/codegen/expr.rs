@@ -145,6 +145,7 @@ impl<'a> LuauCodegen<'a> {
                 let my_prec = 7u8;
                 let v = self.emit_expr_prec(inner, my_prec);
                 let out = match op {
+                    UnaryOp::Neg if v.starts_with('-') => format!("-({})", v),
                     UnaryOp::Neg => format!("-{}", v),
                     UnaryOp::Not => {
                         let is_int = self
@@ -241,7 +242,7 @@ impl<'a> LuauCodegen<'a> {
                         } else if t.is_int() {
                             let l = self.emit_expr_prec(left, 6);
                             let r = self.emit_expr_prec(right, 7);
-                            return format!("select(1, math.modf({} / {}))", l, r);
+                            return format!("(math.modf({} / {}) + 0)", l, r);
                         }
                     }
                 }
@@ -254,14 +255,26 @@ impl<'a> LuauCodegen<'a> {
                     return if parent_prec > 4 { format!("({})", out) } else { out };
                 }
 
-                let l = self.emit_expr_prec(left, my_prec);
-                // Right operand needs +1 precedence for non-associative/left-assoc ops (`-`, `/`, `%`)
-                let right_min = if matches!(op, BinOp::Sub | BinOp::Div | BinOp::Rem) {
-                    my_prec + 1
-                } else {
-                    my_prec
+                let l = match (&left.kind, op, &right.kind) {
+                    (
+                        ExprKind::Binary { op: BinOp::Rem, left: x, right: divisor },
+                        BinOp::Eq | BinOp::NotEq,
+                        ExprKind::Int(0, _),
+                    ) if matches!(divisor.kind, ExprKind::Int(n, _) if n > 0 && (n as u64).is_power_of_two())
+                        && lty.as_ref().is_some_and(Type::is_int) =>
+                    {
+                        format!("{} % {}", self.emit_expr_prec(x, 6), self.emit_expr(divisor))
+                    }
+                    _ => self.emit_expr_prec(left, my_prec),
                 };
-                let r = self.emit_expr_prec(right, right_min);
+                let r = self.emit_expr_prec(right, my_prec + 1);
+                if *op == BinOp::Rem && !lty.as_ref().is_some_and(Type::is_unsigned_int) {
+                    return if lty.as_ref().is_some_and(Type::is_int) {
+                        format!("(math.fmod({}, {}) + 0)", l, r)
+                    } else {
+                        format!("math.fmod({}, {})", l, r)
+                    };
+                }
 
                 let op_str = match op {
                     BinOp::Add => "+",
@@ -1544,7 +1557,7 @@ impl<'a> LuauCodegen<'a> {
 
 fn format_plus_one(idx_expr: &Expr, idx_s: &str) -> String {
     if let ExprKind::Int(n, _) = idx_expr.kind {
-        return format!("{}", n + 1);
+        return format!("{}", i128::from(n) + 1);
     }
     if is_atomic_expr(idx_expr) {
         format!("{} + 1", idx_s)

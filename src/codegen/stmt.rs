@@ -259,6 +259,7 @@ impl<'a> LuauCodegen<'a> {
     // ==================== ASSIGNMENTS (with hoisted BufferVec support!) ====================
 
     pub(crate) fn emit_assign(&mut self, op: AssignOp, target: &Expr, value: &Expr) {
+        let integer = self.expr_type(target).is_some_and(|t| t.deref_all().is_int());
         // Case 1: In-place BufferVec<PackedStruct> field mutation (with loop hoisting!)
         if let ExprKind::Field { expr: obj, field } = &target.kind {
             if let ExprKind::Index { expr: bv_expr, index } = &obj.kind {
@@ -284,7 +285,7 @@ impl<'a> LuauCodegen<'a> {
                         }
                     } else {
                         let cur = format!("{}({}, {})", pf.prim.luau_read_fn(), buf_expr, off_expr);
-                        combine_assign_op(op, &cur, &rhs)
+                        combine_assign_op(op, &cur, &rhs, integer)
                     };
                     self.writeln(&format!(
                         "{}({}, {}, {})",
@@ -309,7 +310,7 @@ impl<'a> LuauCodegen<'a> {
                     }
                 } else {
                     let cur = format!("{}({}, {})", pf.prim.luau_read_fn(), obj_s, pf.offset);
-                    combine_assign_op(op, &cur, &rhs)
+                    combine_assign_op(op, &cur, &rhs, integer)
                 };
                 self.writeln(&format!(
                     "{}({}, {}, {})",
@@ -341,7 +342,7 @@ impl<'a> LuauCodegen<'a> {
                         }
                     } else {
                         let cur = format!("{}({}.buf, {})", prim.luau_read_fn(), bv_s, off);
-                        combine_assign_op(op, &cur, &rhs)
+                        combine_assign_op(op, &cur, &rhs, integer)
                     };
                     self.writeln(&format!(
                         "{}({}.buf, {}, {})",
@@ -363,17 +364,11 @@ impl<'a> LuauCodegen<'a> {
             AssignOp::AddAssign => self.writeln(&format!("{} += {}", lhs, rhs)),
             AssignOp::SubAssign => self.writeln(&format!("{} -= {}", lhs, rhs)),
             AssignOp::MulAssign => self.writeln(&format!("{} *= {}", lhs, rhs)),
-            AssignOp::DivAssign => {
-                let is_int = self
-                    .expr_type(target)
-                    .map_or(false, |t| t.deref_all().is_int());
-                if is_int {
-                    self.writeln(&format!("{} = select(1, math.modf({} / {}))", lhs, lhs, rhs));
-                } else {
-                    self.writeln(&format!("{} /= {}", lhs, rhs));
-                }
+            AssignOp::DivAssign if !integer => self.writeln(&format!("{} /= {}", lhs, rhs)),
+            AssignOp::DivAssign | AssignOp::RemAssign => {
+                let result = combine_assign_op(op, &lhs, &format!("({})", rhs), integer);
+                self.writeln(&format!("{} = {}", lhs, result));
             }
-            AssignOp::RemAssign => self.writeln(&format!("{} %= {}", lhs, rhs)),
             AssignOp::BitAndAssign => self.writeln(&format!("{} = bit32.band({}, {})", lhs, lhs, rhs)),
             AssignOp::BitOrAssign => self.writeln(&format!("{} = bit32.bor({}, {})", lhs, lhs, rhs)),
             AssignOp::BitXorAssign => self.writeln(&format!("{} = bit32.bxor({}, {})", lhs, lhs, rhs)),
@@ -897,21 +892,21 @@ impl<'a> LuauCodegen<'a> {
 fn assign_rhs_prec(op: AssignOp) -> u8 {
     match op {
         AssignOp::Assign => 0,
-        AssignOp::AddAssign => 5,
-        AssignOp::SubAssign => 6,
-        AssignOp::MulAssign => 6,
-        AssignOp::DivAssign | AssignOp::RemAssign => 7,
+        AssignOp::AddAssign | AssignOp::SubAssign => 6,
+        AssignOp::MulAssign | AssignOp::DivAssign | AssignOp::RemAssign => 7,
         _ => 0,
     }
 }
 
-fn combine_assign_op(op: AssignOp, cur: &str, rhs: &str) -> String {
+fn combine_assign_op(op: AssignOp, cur: &str, rhs: &str, integer: bool) -> String {
     match op {
         AssignOp::AddAssign => format!("{} + {}", cur, rhs),
         AssignOp::SubAssign => format!("{} - {}", cur, rhs),
         AssignOp::MulAssign => format!("{} * {}", cur, rhs),
+        AssignOp::DivAssign if integer => format!("(math.modf({} / {}) + 0)", cur, rhs),
         AssignOp::DivAssign => format!("{} / {}", cur, rhs),
-        AssignOp::RemAssign => format!("{} % {}", cur, rhs),
+        AssignOp::RemAssign if integer => format!("(math.fmod({}, {}) + 0)", cur, rhs),
+        AssignOp::RemAssign => format!("math.fmod({}, {})", cur, rhs),
         AssignOp::BitAndAssign => format!("bit32.band({}, {})", cur, rhs),
         AssignOp::BitOrAssign => format!("bit32.bor({}, {})", cur, rhs),
         AssignOp::BitXorAssign => format!("bit32.bxor({}, {})", cur, rhs),

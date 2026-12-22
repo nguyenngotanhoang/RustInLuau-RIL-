@@ -152,7 +152,9 @@ pub fn compile_source(
         .unwrap_or(options.default_safety);
 
     // 4. Static Type Check, Trait Resolution, Mutability, Exhaustive Match
-    let type_table = TypeChecker::new(&mut diags).check_program(&mut program);
+    let type_table = TypeChecker::new(&mut diags)
+        .with_script_kind(directives.script_kind)
+        .check_program(&mut program);
 
     // 5. Progressive 3-Tier Ownership & Borrow Checker
     let moved_vars =

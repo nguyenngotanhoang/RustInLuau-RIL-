@@ -140,7 +140,7 @@ pub fn optimize_program(
     info.stats.packed_structs = types.packed_layouts.len();
 
     // 1. Collect scalar constants & fold constant expressions (O1+)
-    let propagate_consts = opt_level >= OptLevel::O2;
+    let propagate_consts = (opt_level >= OptLevel::O2).then_some(&types.const_refs);
     if opt_level >= OptLevel::O1 {
         for item in &mut program.items {
             if let Item::Const(c) = item {
@@ -622,18 +622,23 @@ fn analyze_loop_hoists_in_expr(expr: &Expr, types: &TypeTable, info: &mut Optimi
             if matches!(iter.kind, ExprKind::Range { .. }) {
                 if let PatternKind::Ident { name: idx_var, .. } = &pat.kind {
                     let mut counts: HashMap<String, (usize, usize)> = HashMap::new(); // bv_name -> (uses, stride)
-                    let mut resized: HashSet<String> = HashSet::new();
-                    scan_bufvec_accesses_in_block(body, idx_var, types, &mut counts, &mut resized);
+                    let mut invalidated: HashSet<String> = HashSet::new();
+                    scan_bufvec_accesses_in_block(body, idx_var, types, &mut counts, &mut invalidated);
 
                     let mut hoists = Vec::new();
+                    let mut first_stride = None;
                     let mut sorted_bvs: Vec<(String, (usize, usize))> = counts.into_iter().collect();
                     sorted_bvs.sort_by(|a, b| a.0.cmp(&b.0));
 
                     for (bv_name, (uses, stride)) in sorted_bvs {
-                        if uses >= 2 && !resized.contains(&bv_name) {
+                        if uses >= 2 && !invalidated.contains(&bv_name) && !invalidated.contains(idx_var) {
                             hoists.push(LoopBufferHoist {
                                 buf_local: format!("_{}_buf", bv_name),
-                                off_local: format!("_{}_off", idx_var),
+                                off_local: if *first_stride.get_or_insert(stride) == stride {
+                                    format!("_{}_off", idx_var)
+                                } else {
+                                    format!("_{}_off_{}", idx_var, stride)
+                                },
                                 bv_name,
                                 index_var: idx_var.clone(),
                                 stride,
@@ -682,21 +687,26 @@ fn scan_bufvec_accesses_in_block(
     idx_var: &str,
     types: &TypeTable,
     counts: &mut HashMap<String, (usize, usize)>,
-    resized: &mut HashSet<String>,
+    invalidated: &mut HashSet<String>,
 ) {
     for stmt in &block.stmts {
         match stmt {
-            Stmt::Let { init: Some(e), .. } => {
-                scan_bufvec_accesses_in_expr(e, idx_var, types, counts, resized);
+            Stmt::Let { pat, init, .. } => {
+                if let PatternKind::Ident { name, .. } = &pat.kind {
+                    invalidated.insert(name.clone());
+                }
+                if let Some(e) = init {
+                    scan_bufvec_accesses_in_expr(e, idx_var, types, counts, invalidated);
+                }
             }
             Stmt::Expr(e) | Stmt::ExprNoSemi(e) => {
-                scan_bufvec_accesses_in_expr(e, idx_var, types, counts, resized);
+                scan_bufvec_accesses_in_expr(e, idx_var, types, counts, invalidated);
             }
             _ => {}
         }
     }
     if let Some(t) = &block.tail {
-        scan_bufvec_accesses_in_expr(t, idx_var, types, counts, resized);
+        scan_bufvec_accesses_in_expr(t, idx_var, types, counts, invalidated);
     }
 }
 
@@ -705,7 +715,7 @@ fn scan_bufvec_accesses_in_expr(
     idx_var: &str,
     types: &TypeTable,
     counts: &mut HashMap<String, (usize, usize)>,
-    resized: &mut HashSet<String>,
+    invalidated: &mut HashSet<String>,
 ) {
     match &expr.kind {
         ExprKind::Field { expr: obj, .. } => {
@@ -730,7 +740,7 @@ fn scan_bufvec_accesses_in_expr(
                     }
                 }
             }
-            scan_bufvec_accesses_in_expr(obj, idx_var, types, counts, resized);
+            scan_bufvec_accesses_in_expr(obj, idx_var, types, counts, invalidated);
         }
         ExprKind::MethodCall {
             receiver,
@@ -740,23 +750,25 @@ fn scan_bufvec_accesses_in_expr(
         } => {
             if matches!(method.as_str(), "push" | "pop" | "clear") {
                 if let ExprKind::Ident(bv_name) = &receiver.kind {
-                    resized.insert(bv_name.clone());
+                    invalidated.insert(bv_name.clone());
                 }
             }
-            scan_bufvec_accesses_in_expr(receiver, idx_var, types, counts, resized);
+            scan_bufvec_accesses_in_expr(receiver, idx_var, types, counts, invalidated);
             for a in args {
-                scan_bufvec_accesses_in_expr(a, idx_var, types, counts, resized);
+                scan_bufvec_accesses_in_expr(a, idx_var, types, counts, invalidated);
             }
         }
         ExprKind::Assign { target, value, .. } => {
-            // Compound assign (`+=`) both reads and writes the field -> count twice!
-            scan_bufvec_accesses_in_expr(target, idx_var, types, counts, resized);
-            scan_bufvec_accesses_in_expr(value, idx_var, types, counts, resized);
+            if let ExprKind::Ident(name) = &target.kind {
+                invalidated.insert(name.clone());
+            }
+            scan_bufvec_accesses_in_expr(target, idx_var, types, counts, invalidated);
+            scan_bufvec_accesses_in_expr(value, idx_var, types, counts, invalidated);
         }
         ExprKind::Binary { left, right, .. }
         | ExprKind::Index { expr: left, index: right } => {
-            scan_bufvec_accesses_in_expr(left, idx_var, types, counts, resized);
-            scan_bufvec_accesses_in_expr(right, idx_var, types, counts, resized);
+            scan_bufvec_accesses_in_expr(left, idx_var, types, counts, invalidated);
+            scan_bufvec_accesses_in_expr(right, idx_var, types, counts, invalidated);
         }
         ExprKind::Unary { expr: e, .. }
         | ExprKind::Cast { expr: e, .. }
@@ -764,32 +776,38 @@ fn scan_bufvec_accesses_in_expr(
         | ExprKind::Deref(e)
         | ExprKind::Try(e)
         | ExprKind::Await(e) => {
-            scan_bufvec_accesses_in_expr(e, idx_var, types, counts, resized);
+            scan_bufvec_accesses_in_expr(e, idx_var, types, counts, invalidated);
         }
         ExprKind::Call { callee, args } => {
-            scan_bufvec_accesses_in_expr(callee, idx_var, types, counts, resized);
+            scan_bufvec_accesses_in_expr(callee, idx_var, types, counts, invalidated);
             for a in args {
-                scan_bufvec_accesses_in_expr(a, idx_var, types, counts, resized);
+                if matches!(a.kind, ExprKind::Ref { is_mut: true, .. })
+                    || matches!(types.expr_types.get(&a.span).map(Type::deref_all), Some(Type::BufferVec(_)))
+                {
+                    crate::borrowcheck::collect_idents_in_expr(a, invalidated);
+                }
+                scan_bufvec_accesses_in_expr(a, idx_var, types, counts, invalidated);
             }
         }
-        ExprKind::Block(b) => scan_bufvec_accesses_in_block(b, idx_var, types, counts, resized),
+        ExprKind::Block(b) => scan_bufvec_accesses_in_block(b, idx_var, types, counts, invalidated),
         ExprKind::If {
             cond,
             then_branch,
             else_branch,
         } => {
-            scan_bufvec_accesses_in_expr(cond, idx_var, types, counts, resized);
-            scan_bufvec_accesses_in_block(then_branch, idx_var, types, counts, resized);
+            scan_bufvec_accesses_in_expr(cond, idx_var, types, counts, invalidated);
+            scan_bufvec_accesses_in_block(then_branch, idx_var, types, counts, invalidated);
             if let Some(eb) = else_branch {
-                scan_bufvec_accesses_in_expr(eb, idx_var, types, counts, resized);
+                scan_bufvec_accesses_in_expr(eb, idx_var, types, counts, invalidated);
             }
         }
         ExprKind::MacroCall { args, .. } | ExprKind::Tuple(args) | ExprKind::Array(args) => {
             for a in args {
-                scan_bufvec_accesses_in_expr(a, idx_var, types, counts, resized);
+                scan_bufvec_accesses_in_expr(a, idx_var, types, counts, invalidated);
             }
         }
-        _ => {}
+        ExprKind::Ident(_) => {}
+        _ => crate::borrowcheck::collect_idents_in_expr(expr, invalidated),
     }
 }
 
@@ -851,7 +869,7 @@ fn fold_block(
     block: &mut Block,
     const_ints: &HashMap<String, i64>,
     const_floats: &HashMap<String, f64>,
-    propagate_consts: bool,
+    propagate_consts: Option<&HashSet<Span>>,
     folded: &mut usize,
 ) {
     for stmt in &mut block.stmts {
@@ -874,11 +892,11 @@ fn fold_expr(
     expr: &mut Expr,
     const_ints: &HashMap<String, i64>,
     const_floats: &HashMap<String, f64>,
-    propagate_consts: bool,
+    propagate_consts: Option<&HashSet<Span>>,
     folded: &mut usize,
 ) {
     // Propagate scalar constants directly when `-O2`
-    if propagate_consts {
+    if propagate_consts.is_some_and(|refs| refs.contains(&expr.span)) {
         if let ExprKind::Ident(name) = &expr.kind {
             if let Some(&v) = const_ints.get(name) {
                 expr.kind = ExprKind::Int(v, None);
@@ -898,8 +916,10 @@ fn fold_expr(
             fold_expr(inner, const_ints, const_floats, propagate_consts, folded);
             match (&*op, &inner.kind) {
                 (UnaryOp::Neg, ExprKind::Int(v, s)) => {
-                    expr.kind = ExprKind::Int(-v, s.clone());
-                    *folded += 1;
+                    if let Some(n) = v.checked_neg() {
+                        expr.kind = ExprKind::Int(n, s.clone());
+                        *folded += 1;
+                    }
                 }
                 (UnaryOp::Neg, ExprKind::Float(v, s)) => {
                     expr.kind = ExprKind::Float(-v, s.clone());
@@ -907,10 +927,6 @@ fn fold_expr(
                 }
                 (UnaryOp::Not, ExprKind::Bool(b)) => {
                     expr.kind = ExprKind::Bool(!b);
-                    *folded += 1;
-                }
-                (UnaryOp::Not, ExprKind::Unary { op: UnaryOp::Not, expr: double_inner }) => {
-                    expr.kind = double_inner.kind.clone();
                     *folded += 1;
                 }
                 _ => {}
@@ -922,19 +938,25 @@ fn fold_expr(
 
             // Constant-constant folding
             match (&left.kind, &right.kind) {
-                (ExprKind::Int(a, sa), ExprKind::Int(b, sb)) => {
+                (ExprKind::Int(a, sa), ExprKind::Int(b, sb))
+                    if a.unsigned_abs() < (1 << 53) && b.unsigned_abs() < (1 << 53) =>
+                {
                     let suf = sa.clone().or_else(|| sb.clone());
                     let res = match op {
-                        BinOp::Add => Some(ExprKind::Int(a.wrapping_add(*b), suf)),
-                        BinOp::Sub => Some(ExprKind::Int(a.wrapping_sub(*b), suf)),
-                        BinOp::Mul => Some(ExprKind::Int(a.wrapping_mul(*b), suf)),
-                        BinOp::Div if *b != 0 => Some(ExprKind::Int(a / b, suf)),
-                        BinOp::Rem if *b != 0 => Some(ExprKind::Int(a % b, suf)),
-                        BinOp::BitAnd => Some(ExprKind::Int(a & b, suf)),
-                        BinOp::BitOr => Some(ExprKind::Int(a | b, suf)),
-                        BinOp::BitXor => Some(ExprKind::Int(a ^ b, suf)),
-                        BinOp::Shl => Some(ExprKind::Int(a.wrapping_shl(*b as u32), suf)),
-                        BinOp::Shr => Some(ExprKind::Int(a.wrapping_shr(*b as u32), suf)),
+                        BinOp::Add => a.checked_add(*b).map(|v| ExprKind::Int(v, suf)),
+                        BinOp::Sub => a.checked_sub(*b).map(|v| ExprKind::Int(v, suf)),
+                        BinOp::Mul => a.checked_mul(*b).map(|v| ExprKind::Int(v, suf)),
+                        BinOp::Div => a.checked_div(*b).map(|v| ExprKind::Int(v, suf)),
+                        BinOp::Rem => a.checked_rem(*b).map(|v| ExprKind::Int(v, suf)),
+                        BinOp::BitAnd => Some(ExprKind::Int((*a & *b) as u32 as i64, suf)),
+                        BinOp::BitOr => Some(ExprKind::Int((*a | *b) as u32 as i64, suf)),
+                        BinOp::BitXor => Some(ExprKind::Int((*a ^ *b) as u32 as i64, suf)),
+                        BinOp::Shl if (0..32).contains(b) => {
+                            Some(ExprKind::Int(((*a as u32) << *b) as i64, suf))
+                        }
+                        BinOp::Shr if (0..32).contains(b) && (0..=i32::MAX as i64).contains(a) => {
+                            Some(ExprKind::Int(a >> b, suf))
+                        }
                         BinOp::Eq => Some(ExprKind::Bool(a == b)),
                         BinOp::NotEq => Some(ExprKind::Bool(a != b)),
                         BinOp::Lt => Some(ExprKind::Bool(a < b)),
@@ -959,6 +981,9 @@ fn fold_expr(
                         _ => None,
                     };
                     if let Some(new_kind) = res {
+                        if matches!(new_kind, ExprKind::Float(v, _) if !v.is_finite()) {
+                            return;
+                        }
                         expr.kind = new_kind;
                         *folded += 1;
                         return;

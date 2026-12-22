@@ -113,8 +113,12 @@ Watches files for changes and automatically rebuilds (and optionally re-runs or 
 
 ```bash
 rsluau watch examples/03_packed_ecs_and_iterators.rsluau --run
-rsluau watch src/ -o dist/ --luau-analyze
+rsluau watch src/ -o dist/ --rojo --luau-analyze
 ```
+
+Directory builds preserve the source layout, so `src/a/main.rsluau` and `src/b/main.rsluau` produce separate files. With `--rojo`, client and server files get the same suffixes as in `build`. For a single input, use a trailing slash to create an output directory.
+
+The watcher polls modification times and sizes every 350 ms. It also tracks the module paths considered for each entry, including missing files and higher-priority alternatives. A failed build or deleted source leaves the last successful output in place.
 
 ### `rsluau bench <file>`
 
@@ -217,6 +221,15 @@ async fn load_profile(user_id: i64) -> Result<String, String> {
 - Wrap `RBXScriptConnection` in a struct implementing `Drop` so leaving a scope or returning early via `?` calls `:Disconnect()` automatically.
 - Build an entire Rojo tree with `rsluau build src/ -o dist/ --rojo` (or scaffold one with `rsluau init my_game --template=roblox`). See `examples/06_roblox_ui_kit.rsluau` and `examples/07_roblox_async_datastore.rsluau`.
 
+Choose one script kind per file. Error `E0010` flags calls and properties used on the wrong side of a typed Roblox script.
+
+| Client only | Server only |
+| --- | --- |
+| `RemoteEvent.FireServer`, `RemoteEvent.OnClientEvent` | `RemoteEvent.FireClient`, `RemoteEvent.FireAllClients`, `RemoteEvent.OnServerEvent` |
+| `Players.LocalPlayer` | `DataStoreService.GetDataStore`, `DataStore.GetAsync`, `SetAsync`, `RemoveAsync` |
+
+Modules and files without an explicit side can run in either context. The checker skips this rule for them.
+
 ## Running Tests and Benchmarks
 
 ```bash
@@ -224,4 +237,4 @@ cargo test
 bash benchmarks/run_benchmarks.sh
 ```
 
-Every integration test compiles `.rsluau`, verifies 0 errors and 0 warnings in `luau-analyze`, and checks that `luau` (VM) and `luau --codegen` produce identical output.
+Runtime tests compare Luau VM and native output after running `luau-analyze`. Selected regression cases run at all three optimization levels. Other tests check diagnostics, generated code and file changes through the watch CLI.

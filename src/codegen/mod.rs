@@ -676,7 +676,7 @@ pub(crate) fn is_atomic_expr(expr: &Expr) -> bool {
 
 pub(crate) fn format_byte_offset(idx_expr: &Expr, idx_s: &str, stride: usize, field_offset: usize) -> String {
     if let ExprKind::Int(n, _) = idx_expr.kind {
-        return format!("{}", (n as usize) * stride + field_offset);
+        return format!("{}", i128::from(n) * stride as i128 + field_offset as i128);
     }
     let scaled = if stride == 1 {
         idx_s.to_string()
@@ -702,7 +702,7 @@ pub(crate) fn format_hoisted_offset(off_local: &str, field_offset: usize) -> Str
 
 pub(crate) fn format_minus_one(end_expr: &Expr, end_s: &str) -> String {
     if let ExprKind::Int(n, _) = end_expr.kind {
-        return format!("{}", n - 1);
+        return format!("{}", i128::from(n) - 1);
     }
     if is_atomic_expr(end_expr) {
         format!("{} - 1", end_s)
@@ -741,7 +741,7 @@ pub(crate) fn quote_luau_string(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            '\0' => out.push_str("\\0"),
+            '\0' => out.push_str("\\000"),
             c => out.push(c),
         }
     }

@@ -581,6 +581,7 @@ pub struct TypeTable {
     pub methods: HashMap<(String, String), FnSig>, // (type_name, method_name) -> sig
     pub trait_impls: HashMap<(String, String), Vec<String>>, // (type_name, trait_name) -> methods
     pub consts: HashMap<String, Type>,
+    pub(crate) const_refs: HashSet<Span>,
     pub copy_types: HashSet<String>,
     pub drop_types: HashSet<String>,
     pub packed_layouts: HashMap<String, PackedLayout>,

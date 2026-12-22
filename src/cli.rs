@@ -180,6 +180,24 @@ fn parse_flags(args: &[String]) -> CommonFlags {
 
 // ==================== SUBCOMMANDS ====================
 
+fn write_output(source: &Path, dest: &Path, res: &CompileOutput) -> std::io::Result<()> {
+    if let Ok(output) = dest.canonicalize() {
+        if std::iter::once(source)
+            .chain(res.sources.module_paths.iter().map(PathBuf::as_path))
+            .any(|p| p.canonicalize().ok().as_ref() == Some(&output))
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "refusing to overwrite input",
+            ));
+        }
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(dest, &res.luau_code)
+}
+
 fn cmd_build(f: &CommonFlags) {
     let target = require_input(f, "build");
     let path = PathBuf::from(&target);
@@ -190,7 +208,6 @@ fn cmd_build(f: &CommonFlags) {
             fatal(&format!("no `.rsluau` files found in `{}`", path.display()));
         }
         let out_dir = f.output.clone().unwrap_or_else(|| path.join("dist"));
-        let _ = fs::create_dir_all(&out_dir);
         let mut ok_count = 0usize;
         let mut err_count = 0usize;
         let t_all = Instant::now();
@@ -206,10 +223,7 @@ fn cmd_build(f: &CommonFlags) {
                         err_count += 1;
                     } else {
                         let out_file = rojo_output_path(&out_dir.join(rel), res.script_kind, f.rojo_naming);
-                        if let Some(p) = out_file.parent() {
-                            let _ = fs::create_dir_all(p);
-                        }
-                        if let Err(e) = fs::write(&out_file, &res.luau_code) {
+                        if let Err(e) = write_output(file, &out_file, &res) {
                             eprintln!("failed writing `{}`: {}", out_file.display(), e);
                             err_count += 1;
                         } else {
@@ -249,7 +263,7 @@ fn cmd_build(f: &CommonFlags) {
         EmitKind::Ast => path.with_extension("ast.txt"),
         EmitKind::Tokens => path.with_extension("tokens.txt"),
     });
-    if let Err(e) = fs::write(&out_path, &res.luau_code) {
+    if let Err(e) = write_output(&path, &out_path, &res) {
         fatal(&format!("failed to write `{}`: {}", out_path.display(), e));
     }
     if f.show_stats {
@@ -431,6 +445,32 @@ fn cmd_inspect(f: &CommonFlags) {
     }
 }
 
+type WatchStamp = Option<(SystemTime, u64)>;
+
+fn watch_stamp(path: &Path) -> WatchStamp {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+fn watch_tool(tool: &str, codegen: bool, code: &str) {
+    let tmp = temp_luau_path("watch");
+    if let Err(e) = fs::write(&tmp, code) {
+        eprintln!("failed writing `{}`: {}", tmp.display(), e);
+        return;
+    }
+    let mut cmd = Command::new(find_luau_tool(tool));
+    if codegen {
+        cmd.arg("--codegen");
+    }
+    let status = cmd.arg(&tmp).status();
+    let _ = fs::remove_file(&tmp);
+    match status {
+        Ok(st) if st.success() => {}
+        Ok(st) => eprintln!("`{}` failed: {}", tool, st),
+        Err(e) => eprintln!("failed to invoke `{}`: {}", tool, e),
+    }
+}
+
 fn cmd_watch(f: &CommonFlags) {
     let target = require_input(f, "watch");
     let path = PathBuf::from(&target);
@@ -440,74 +480,74 @@ fn cmd_watch(f: &CommonFlags) {
         path.display()
     );
 
-    let mut mtimes: HashMap<PathBuf, SystemTime> = HashMap::new();
-    let mut first = true;
-
+    let directory = path.is_dir();
+    let output_is_dir = directory
+        || f.output.as_ref().is_some_and(|out| {
+            out.is_dir() || out.to_string_lossy().ends_with(std::path::is_separator)
+        });
+    let mut inputs = HashMap::<PathBuf, Vec<(PathBuf, WatchStamp)>>::new();
     loop {
-        let files = if path.is_dir() {
+        let files = if directory {
             collect_rsluau_files(&path)
         } else {
             vec![path.clone()]
         };
-        let mut changed = Vec::new();
+        inputs.retain(|file, _| files.binary_search(file).is_ok());
         for file in files {
-            if let Ok(meta) = fs::metadata(&file) {
-                if let Ok(mt) = meta.modified() {
-                    if first || mtimes.get(&file) != Some(&mt) {
-                        mtimes.insert(file.clone(), mt);
-                        changed.push(file);
-                    }
-                }
+            let watched = inputs.entry(file.clone()).or_default();
+            if !watched.is_empty() && watched.iter().all(|(p, stamp)| watch_stamp(p) == *stamp) {
+                continue;
             }
-        }
-        first = false;
-
-        for file in changed {
+            watched.clear();
+            watched.push((file.clone(), watch_stamp(&file)));
             println!(
                 "\n{} {}",
                 paint(f.color, "1;33", "[change]"),
                 file.display()
             );
-            match compile_file(&file, &f.opts) {
-                Ok(res) => {
-                    if !res.diagnostics.items.is_empty() {
-                        eprint!("{}", res.diagnostics.render_all(&res.sources, f.color));
-                    }
-                    if res.diagnostics.has_errors() {
-                        continue;
-                    }
-                    if let Some(out) = &f.output {
-                        let dest = if out.is_dir() {
-                            out.join(file.file_name().unwrap()).with_extension("luau")
-                        } else {
-                            out.clone()
-                        };
-                        let _ = fs::write(&dest, &res.luau_code);
-                        println!(
-                            "{} -> {} ({:.2} ms)",
-                            paint(f.color, "1;32", "Built"),
-                            dest.display(),
-                            res.compile_ms
-                        );
-                    }
-                    if f.luau_analyze {
-                        let tmp = temp_luau_path("watch_analyze");
-                        let _ = fs::write(&tmp, &res.luau_code);
-                        let _ = Command::new(find_luau_tool("luau-analyze")).arg(&tmp).status();
-                        let _ = fs::remove_file(&tmp);
-                    }
-                    if f.run_on_watch {
-                        let tmp = temp_luau_path("watch_run");
-                        let _ = fs::write(&tmp, &res.luau_code);
-                        let mut cmd = Command::new(find_luau_tool("luau"));
-                        if f.use_codegen {
-                            cmd.arg("--codegen");
-                        }
-                        let _ = cmd.arg(&tmp).status();
-                        let _ = fs::remove_file(&tmp);
-                    }
+            let res = match compile_file(&file, &f.opts) {
+                Ok(res) => res,
+                Err(e) => {
+                    eprintln!("error reading `{}`: {}", file.display(), e);
+                    continue;
                 }
-                Err(e) => eprintln!("read error: {}", e),
+            };
+            for module in &res.sources.module_paths {
+                watched.push((module.clone(), watch_stamp(module)));
+            }
+            if !res.diagnostics.items.is_empty() {
+                eprint!("{}", res.diagnostics.render_all(&res.sources, f.color));
+            }
+            if res.diagnostics.has_errors() {
+                continue;
+            }
+            if let Some(out) = &f.output {
+                let dest = if output_is_dir {
+                    let rel = if directory {
+                        file.strip_prefix(&path).unwrap_or(&file)
+                    } else {
+                        file.file_name().map(Path::new).unwrap_or(&file)
+                    };
+                    rojo_output_path(&out.join(rel), res.script_kind, f.rojo_naming)
+                } else {
+                    out.clone()
+                };
+                if let Err(e) = write_output(&file, &dest, &res) {
+                    eprintln!("failed writing `{}`: {}", dest.display(), e);
+                    continue;
+                }
+                println!(
+                    "{} -> {} ({:.2} ms)",
+                    paint(f.color, "1;32", "Built"),
+                    dest.display(),
+                    res.compile_ms
+                );
+            }
+            if f.luau_analyze {
+                watch_tool("luau-analyze", false, &res.luau_code);
+            }
+            if f.run_on_watch {
+                watch_tool("luau", f.use_codegen, &res.luau_code);
             }
         }
 
@@ -1197,7 +1237,7 @@ fn print_cmd_help(cmd: &str) {
         ),
         "watch" => println!(
             "Usage: rsluau watch <file|dir> [-o <out>] [OPTIONS]\n\
-             Options: --run, --codegen|--vm, --luau-analyze, --safety=..., -O0|-O1|-O2"
+             Options: --run, --codegen|--vm, --luau-analyze, --rojo, --safety=..., -O0|-O1|-O2"
         ),
         "bench" => println!(
             "Usage: rsluau bench <file> [OPTIONS]\n\

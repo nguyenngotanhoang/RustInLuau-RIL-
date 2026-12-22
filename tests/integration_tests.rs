@@ -2,6 +2,7 @@ use std::fs;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use rsluau::optimize::OptLevel;
 use rsluau::span::SafetyMode;
 use rsluau::{compile_source, CompileOptions};
 
@@ -26,7 +27,12 @@ fn compile_analyze_and_run_vm(src: &str, safety: SafetyMode) -> String {
 }
 
 fn compile_analyze_and_run_inner(src: &str, safety: SafetyMode, run_codegen: bool) -> String {
+    compile_at_level(src, safety, run_codegen, OptLevel::O2)
+}
+
+fn compile_at_level(src: &str, safety: SafetyMode, run_codegen: bool, opt_level: OptLevel) -> String {
     let opts = CompileOptions {
+        opt_level,
         force_safety: Some(safety),
         ..Default::default()
     };
@@ -606,3 +612,168 @@ fn test_roblox_ui_kit_and_async_datastore_compile_cleanly() {
     assert!(ds_out.luau_code.contains("SessionLock__drop(_lock)"));
 }
 
+
+fn assert_all_levels(src: &str, expected: &str) {
+    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+        let stdout = compile_at_level(src, SafetyMode::Strict, true, level);
+        assert_eq!(stdout.trim_end(), expected, "{level:?}");
+    }
+}
+
+#[test]
+fn mixed_buffer_strides_preserve_adjacent_fields() {
+    let src = r#"
+#[packed]
+struct A { x: i32 }
+#[packed]
+struct B { x: i32, y: i32 }
+fn main() {
+    let mut a: BufferVec<A> = BufferVec::with_capacity(2);
+    let mut b: BufferVec<B> = BufferVec::with_capacity(2);
+    for i in 0..2 {
+        a.push(A { x: i + 1 });
+        b.push(B { x: i + 3, y: i + 10 });
+    }
+    for i in 0..2 {
+        a[i].x += a[i].x;
+        b[i].x += b[i].x;
+    }
+    println!("{} {} {}", a[1].x, b[1].x, b[0].y);
+}
+"#;
+    assert_all_levels(src, "4 8 10");
+}
+
+#[test]
+fn signed_math_and_bit32_agree_across_levels() {
+    let src = r#"
+fn main() {
+    let x: i32 = -5;
+    let y: i32 = 2;
+    let mut t = 24;
+    t /= 1 + y;
+    let mut r = x;
+    r %= 3;
+    println!("{} {} {} {} {}", x / 3, x % 3, -5 % 3, -(-x), -(-2));
+    println!("{} {} {} {}", t, r, 1 << 32, 2 * (5 % 3));
+    println!("{} {} {} {}", x / 10, x % 5, x % 2 == 0, x % 4 != 0);
+    println!("{} {} {}", -1 & -1, 1 << 31, !!(-1));
+}
+"#;
+    assert_all_levels(src, "-1 -2 -2 -5 2\n8 -2 0 4\n0 0 false true\n4294967295 2147483648 4294967295");
+}
+
+#[test]
+fn scalar_constants_respect_local_bindings() {
+    let src = r#"
+const X: i32 = 42;
+fn main() {
+    println!("{}", X);
+    let mut X = 5;
+    X = 8;
+    println!("{}", X);
+}
+"#;
+    let stdout = compile_analyze_and_run(src, SafetyMode::Strict);
+    assert_eq!(stdout.trim(), "42\n8");
+    compile_expect_error("const X: i32 = 1; fn main() { X = 2; }", SafetyMode::Easy, "E0003");
+}
+
+#[test]
+fn invalid_buffer_indices_are_diagnostics() {
+    for index in ["-1", "1.5", "true"] {
+        let src = format!(
+            "fn main() {{ let mut x: BufferVec<i32> = BufferVec::with_capacity(4); x[{index}] = 1; }}"
+        );
+        compile_expect_error(&src, SafetyMode::Easy, "E0002");
+    }
+}
+
+#[test]
+fn unicode_escapes_and_nul_keep_character_boundaries() {
+    let src = r#"
+fn main() {
+    println!("{}", "\ế");
+    println!("{}", '\ế');
+    println!("{}", "a\012b");
+}
+"#;
+    assert_all_levels(src, "\\ế\nế\na\012b");
+}
+
+#[test]
+fn extreme_integer_folds_do_not_panic() {
+    let src = r#"
+fn main() {
+    let x = -9223372036854775807 - 1;
+    println!("{} {} {}", (-9223372036854775807 - 1) / -1, x % -1, -x);
+}
+"#;
+    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+        let opts = CompileOptions { opt_level: level, ..Default::default() };
+        let out = compile_source("limits.rsluau", src, None, &opts);
+        assert!(!out.diagnostics.has_errors(), "{}", out.diagnostics.render_all(&out.sources, false));
+    }
+}
+
+#[test]
+fn if_let_merges_moves_from_both_branches() {
+    let src = r#"
+fn consume(s: String) { println!("{}", s); }
+fn main() {
+    let opt: Option<i32> = Some(1);
+    let name = String::from("Hero");
+    if let Some(n) = opt { consume(name); } else { println!("none"); }
+    println!("{}", name);
+}
+"#;
+    for mode in [SafetyMode::Ergonomic, SafetyMode::Strict] {
+        compile_expect_error(src, mode, "E0020");
+        let other = src.replace("consume(name);", "println!(\"{}\", n);")
+            .replace("println!(\"none\");", "consume(name);");
+        compile_expect_error(&other, mode, "E0020");
+    }
+}
+
+#[test]
+fn roblox_script_kinds_reject_mismatched_operations() {
+    for (side, operation) in [
+        ("server", r#"event.FireServer("ping");"#),
+        ("server", "let signal = event.OnClientEvent;"),
+        ("server", "let player = PLAYERS.LocalPlayer;"),
+        ("client", r#"event.FireAllClients("pong");"#),
+        ("client", "let signal = event.OnServerEvent;"),
+        ("client", r#"let store = DATASTORE_SERVICE.GetDataStore("data");"#),
+    ] {
+        let src = format!(
+            "#![{side}]\nuse roblox::*;\nfn send(event: RemoteEvent) {{ {operation} }}\nfn main() {{}}"
+        );
+        compile_expect_error(&src, SafetyMode::Easy, "E0010");
+        for other in [if side == "server" { "client" } else { "server" }, "module"] {
+            let valid = src.replacen(side, other, 1);
+            let out = compile_source("test.rsluau", &valid, None, &CompileOptions::default());
+            assert!(!out.diagnostics.has_errors(), "{}", out.diagnostics.render_all(&out.sources, false));
+        }
+    }
+    compile_expect_error("#![client]\n#![server]\nfn main() {}", SafetyMode::Strict, "E0001");
+}
+
+#[test]
+fn loop_local_buffers_stay_inside_the_loop() {
+    let src = r#"
+#[packed]
+struct Point { x: i32 }
+fn main() {
+    let mut total = 0;
+    for i in 0..2 {
+        let mut points: BufferVec<Point> = BufferVec::with_capacity(2);
+        points.push(Point { x: 2 });
+        points.push(Point { x: 4 });
+        points[i].x += points[i].x;
+        total += points[i].x;
+    }
+    println!("{}", total);
+}
+"#;
+    assert_all_levels(src, "12");
+}
