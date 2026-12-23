@@ -24,6 +24,7 @@ struct Symbol {
 }
 
 struct Document {
+    version: i64,
     text: String,
     lines: Vec<usize>,
     tokens: Vec<Token>,
@@ -31,11 +32,75 @@ struct Document {
 }
 
 impl Document {
-    fn new(text: String) -> Self {
+    fn line_starts(text: &str) -> Vec<usize> {
         let mut lines = vec![0];
-        lines.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+        let bytes = text.as_bytes();
+        for (i, &b) in bytes.iter().enumerate() {
+            if b == b'\n' || (b == b'\r' && bytes.get(i + 1) != Some(&b'\n')) {
+                lines.push(i + 1);
+            }
+        }
+        lines
+    }
+
+    fn byte_at(text: &str, lines: &[usize], pos: &Value) -> Option<usize> {
+        let line = usize::try_from(pos["line"].as_u64()?).ok()?;
+        let mut units = usize::try_from(pos["character"].as_u64()?).ok()?;
+        let start = *lines.get(line)?;
+        let end = lines.get(line + 1).copied().unwrap_or(text.len());
+        let content = text[start..end].trim_end_matches(['\r', '\n']);
+        for (i, ch) in content.char_indices() {
+            if units == 0 {
+                return Some(start + i);
+            }
+            units = units.checked_sub(ch.len_utf16())?;
+        }
+        Some(start + content.len())
+    }
+
+    fn apply_changes(&self, changes: &[Value]) -> Option<String> {
+        if changes.is_empty() {
+            return None;
+        }
+        let mut text = self.text.clone();
+        for (i, change) in changes.iter().enumerate() {
+            let replacement = change["text"].as_str()?;
+            if let Some(range) = change.get("range") {
+                let updated_lines;
+                let lines = if i == 0 {
+                    &self.lines
+                } else {
+                    updated_lines = Self::line_starts(&text);
+                    &updated_lines
+                };
+                let start = Self::byte_at(&text, lines, &range["start"])?;
+                let end = Self::byte_at(&text, lines, &range["end"])?;
+                if start > end {
+                    return None;
+                }
+                text.replace_range(start..end, replacement);
+            } else {
+                text.clear();
+                text.push_str(replacement);
+            }
+        }
+        Some(text)
+    }
+
+    fn new(text: String, version: i64) -> Self {
+        Self {
+            version,
+            lines: Self::line_starts(&text),
+            text,
+            tokens: Vec::new(),
+            symbols: Vec::new(),
+        }
+    }
+
+    fn index(&self) -> (Vec<Token>, Vec<Symbol>) {
+        let text = &self.text;
         let mut errors = Diagnostics::new();
-        let tokens = Lexer::new(0, &text).tokenize(&mut errors);
+        let tokens = Lexer::new(0, text).tokenize(&mut errors);
         let program = Parser::new(tokens.clone(), &mut errors).parse_program();
         let mut symbols = Vec::new();
         for item in program.items {
@@ -72,12 +137,7 @@ impl Document {
                 signature,
             });
         }
-        Self {
-            text,
-            lines,
-            tokens,
-            symbols,
-        }
+        (tokens, symbols)
     }
 
     fn position(&self, byte: usize) -> Value {
@@ -98,16 +158,7 @@ impl Document {
     }
 
     fn lookup(&self, pos: &Value) -> Option<(&Symbol, Span)> {
-        let line = pos["line"].as_u64()? as usize;
-        let column = pos["character"].as_u64()? as usize;
-        let start = *self.lines.get(line)?;
-        let text = self.text[start..].split('\n').next()?;
-        let mut units = 0;
-        let (offset, _) = text.char_indices().find(|(_, c)| {
-            units += c.len_utf16();
-            units > column
-        })?;
-        let byte = start + offset;
+        let byte = Self::byte_at(&self.text, &self.lines, pos)?;
         let i = self.tokens.partition_point(|t| t.span.end <= byte);
         let token = self.tokens.get(i)?;
         if byte < token.span.start
@@ -156,8 +207,44 @@ impl Document {
         }).collect()
     }
 
-    fn query(&self, method: &str, uri: &str, pos: &Value) -> Option<Value> {
+    fn references(&self, uri: &str, pos: &Value, include_declaration: bool) -> Option<Value> {
+        let (symbol, _) = self.lookup(pos)?;
+        if symbol.kind != 12 {
+            return None;
+        }
+        let mut locations = Vec::new();
+        for (i, token) in self.tokens.iter().enumerate() {
+            if !matches!(&token.kind, TokenKind::Ident(name) if name == &symbol.name) {
+                continue;
+            }
+            let prev = i.checked_sub(1).map(|j| &self.tokens[j].kind);
+            if matches!(prev, Some(TokenKind::Dot | TokenKind::ColonColon)) {
+                continue;
+            }
+            if token.span == symbol.selection {
+                if !include_declaration {
+                    continue;
+                }
+            } else if matches!(prev, Some(TokenKind::Fn))
+                || !matches!(
+                    self.tokens.get(i + 1).map(|t| &t.kind),
+                    Some(TokenKind::LParen)
+                )
+            {
+                return None;
+            }
+            locations.push(json!({"uri":uri, "range":self.range(token.span)}));
+        }
+        Some(Value::Array(locations))
+    }
+
+    fn query(&self, method: &str, uri: &str, params: &Value) -> Option<Value> {
+        let pos = &params["position"];
         let result = match method {
+            "textDocument/references" => {
+                let include = params["context"]["includeDeclaration"].as_bool().unwrap_or(false);
+                self.references(uri, pos, include).unwrap_or(Value::Null)
+            }
             "textDocument/documentSymbol" => Value::Array(self.symbols.iter().map(|s|json!({
                 "name":s.name,"kind":s.kind,"range":self.range(s.span),"selectionRange":self.range(s.selection)
             })).collect()),
@@ -179,9 +266,10 @@ impl Document {
 fn run(connection: &Connection) -> Result<(), Box<dyn Error>> {
     connection.initialize(json!({
         "positionEncoding":"utf-16",
-        "textDocumentSync":{"openClose":true,"change":1},
+        "textDocumentSync":{"openClose":true,"change":2},
         "hoverProvider":true,
         "definitionProvider":true,
+        "referencesProvider":true,
         "documentSymbolProvider":true,
         "completionProvider":{}
     }))?;
@@ -196,41 +284,40 @@ fn run(connection: &Connection) -> Result<(), Box<dyn Error>> {
                 let Some(uri) = td["uri"].as_str() else {
                     continue;
                 };
-                let text = match n.method.as_str() {
-                    "textDocument/didOpen" => td["text"].as_str(),
-                    "textDocument/didChange" => n.params["contentChanges"]
-                        .as_array()
-                        .and_then(|a| a.last())
-                        .filter(|c| c.get("range").is_none())
-                        .and_then(|c| c["text"].as_str()),
-                    "textDocument/didClose" => None,
-                    _ => continue,
-                };
                 let mut params = json!({"uri":uri,"diagnostics":[]});
-                if let Some(text) = text {
-                    let checked = std::panic::catch_unwind(|| {
-                        let doc = Document::new(text.to_owned());
-                        let diagnostics = doc.diagnostics(uri);
-                        (doc, diagnostics)
-                    });
+                if n.method == "textDocument/didClose" {
+                    docs.remove(uri);
+                } else {
+                    let Some(version) = td["version"].as_i64() else {
+                        continue;
+                    };
+                    let text = match n.method.as_str() {
+                        "textDocument/didOpen" if !docs.contains_key(uri) => {
+                            td["text"].as_str().map(str::to_owned)
+                        }
+                        "textDocument/didChange" => docs
+                            .get(uri)
+                            .filter(|doc| version > doc.version)
+                            .and_then(|doc| {
+                                doc.apply_changes(n.params["contentChanges"].as_array()?)
+                            }),
+                        _ => None,
+                    };
+                    let Some(text) = text else { continue };
+                    let mut doc = Document::new(text, version);
+                    let checked = std::panic::catch_unwind(|| (doc.index(), doc.diagnostics(uri)));
                     match checked {
-                        Ok((doc, diags)) => {
-                            docs.insert(uri.to_owned(), doc);
+                        Ok((index, diags)) => {
+                            (doc.tokens, doc.symbols) = index;
                             params["diagnostics"] = Value::Array(diags);
                         }
                         Err(_) => {
-                            docs.remove(uri);
                             let origin = json!({"line":0,"character":0});
                             params["diagnostics"] = json!([{"message":"Compiler could not analyze this document","severity":1,"range":{"start":origin,"end":origin}}]);
                         }
                     }
-                    if td["version"].is_number() {
-                        params["version"] = td["version"].clone();
-                    }
-                } else if n.method == "textDocument/didClose" {
-                    docs.remove(uri);
-                } else {
-                    continue;
+                    docs.insert(uri.to_owned(), doc);
+                    params["version"] = json!(version);
                 }
                 connection.sender.send(
                     Notification::new("textDocument/publishDiagnostics".into(), params).into(),
@@ -244,7 +331,7 @@ fn run(connection: &Connection) -> Result<(), Box<dyn Error>> {
                     .as_str()
                     .unwrap_or_default();
                 let response = if let Some(doc) = docs.get(uri) {
-                    match doc.query(&req.method, uri, &req.params["position"]) {
+                    match doc.query(&req.method, uri, &req.params) {
                         Some(result) => Response::new_ok(req.id, result),
                         None => Response::new_err(req.id, -32601, "Unsupported method".into()),
                     }
@@ -265,4 +352,25 @@ fn main() -> Result<(), Box<dyn Error>> {
     drop(connection);
     threads.join()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf16_edits_across_line_endings() {
+        let doc = Document::new("🐾a\r\nbế\nc\rd".into(), 1);
+        let edits = [
+            json!({"range":{"start":{"line":0,"character":2},"end":{"line":1,"character":1}},"text":"!"}),
+            json!({"range":{"start":{"line":1,"character":1},"end":{"line":2,"character":0}},"text":"\r\n"}),
+        ];
+        assert_eq!(doc.apply_changes(&edits).unwrap(), "🐾!ế\nc\r\nd");
+        assert_eq!(doc.position("🐾a\r".len()), json!({"line":0,"character":3}));
+        assert_eq!(
+            doc.position("🐾a\r\n".len()),
+            json!({"line":1,"character":0})
+        );
+        assert_eq!(doc.apply_changes(&[json!({"range":{"start":{"line":2,"character":0},"end":{"line":1,"character":0}},"text":"bad"})]),None);
+    }
 }

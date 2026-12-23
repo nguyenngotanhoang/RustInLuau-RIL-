@@ -15,6 +15,30 @@ impl<'a> LuauCodegen<'a> {
         bound
     }
 
+    fn iter_step(&mut self, expr: &Expr) -> String {
+        let value = self.emit_expr(expr);
+        if matches!(expr.kind, ExprKind::Int(n, _) if n > 0) {
+            return value;
+        }
+        let step = self.fresh_tmp("stride");
+        self.writeln(&format!("local {step}: number = {value}"));
+        self.writeln(&format!(
+            "assert({step} > 0 and {step} % 1 == 0, \"step_by requires a positive integer\")"
+        ));
+        step
+    }
+
+    fn iter_stride(&mut self, stages: &mut &[IterStage], base: i64) -> String {
+        if base != 1 {
+            return format!(", {base}");
+        }
+        if let [IterStage::StepBy(n), remaining @ ..] = *stages {
+            *stages = remaining;
+            return format!(", {}", self.iter_step(n));
+        }
+        String::new()
+    }
+
     /// Emits a zero-cost fused iterator pipeline as ONE flat, native Luau `for` loop:
     /// - Zero intermediate arrays
     /// - Zero closures
@@ -38,6 +62,7 @@ impl<'a> LuauCodegen<'a> {
         if self.opts.annotate && !self.opts.minify {
             self.writeln("-- [rsluau] zero-cost fused iterator (1 flat loop, 0 closures/tables)");
         }
+        let mut stages = plan.stages.as_slice();
         let mut item_expr = self.fresh_tmp("it");
         let (header, load) = match &plan.source {
             IterSource::Range {
@@ -55,11 +80,7 @@ impl<'a> LuauCodegen<'a> {
                 } else {
                     format_minus_one(end, &upper)
                 };
-                let stride = if *step == 1 {
-                    String::new()
-                } else {
-                    format!(", {}", step)
-                };
+                let stride = self.iter_stride(&mut stages, *step);
                 (
                     format!("for {} = {}, {}{} do", item_expr, start, last, stride),
                     None,
@@ -76,6 +97,7 @@ impl<'a> LuauCodegen<'a> {
                     self.writeln(&format!("local {} = {}", tmp, src));
                     src = tmp;
                 }
+                let stride = self.iter_stride(&mut stages, 1);
                 let idx = self.fresh_tmp("i");
                 if *is_buffer_vec {
                     let read = if let Some(prim) = PackedPrim::from_type(elem_ty) {
@@ -88,20 +110,28 @@ impl<'a> LuauCodegen<'a> {
                         self.prelude.bufvec_get_struct = true;
                         format!("_rs_bufvec_get_struct({}, {})", src, idx)
                     };
-                    (format!("for {} = 0, {}.len - 1 do", idx, src), Some(read))
+                    (
+                        format!("for {} = 0, {}.len - 1{} do", idx, src, stride),
+                        Some(read),
+                    )
                 } else {
                     (
-                        format!("for {} = 1, #{} do", idx, src),
+                        format!("for {} = 1, #{}{} do", idx, src, stride),
                         Some(format!("{}[{}]", src, idx)),
                     )
                 }
             }
         };
-        let mut counters = Vec::with_capacity(plan.stages.len());
+        let mut counters = Vec::with_capacity(stages.len());
         let mut exhausted = Vec::new();
-        for stage in &plan.stages {
+        for stage in stages {
+            let mut stride = String::new();
             let (counter, value) = match stage {
                 IterStage::Skip(n) => (self.fresh_tmp("skip"), self.emit_expr(n)),
+                IterStage::StepBy(n) => {
+                    stride = self.iter_step(n);
+                    (self.fresh_tmp("gap"), "0".to_string())
+                }
                 IterStage::Take(n) => {
                     let remaining = self.fresh_tmp("take");
                     exhausted.push(format!("{} <= 0", remaining));
@@ -109,16 +139,19 @@ impl<'a> LuauCodegen<'a> {
                 }
                 IterStage::Enumerate => (self.fresh_tmp("enum"), "0".to_string()),
                 _ => {
-                    counters.push(String::new());
+                    counters.push((String::new(), stride));
                     continue;
                 }
             };
             self.writeln(&format!("local {}: number = {}", counter, value));
-            counters.push(counter);
+            counters.push((counter, stride));
         }
         let acc_var = target.map(str::to_owned).or_else(|| {
-            (!matches!(plan.consumer, IterConsumer::ForEach { .. }))
-                .then(|| self.fresh_tmp("discard"))
+            (!matches!(
+                plan.consumer,
+                IterConsumer::ForEach { .. } | IterConsumer::For { .. }
+            ))
+            .then(|| self.fresh_tmp("discard"))
         });
 
         match &plan.consumer {
@@ -171,6 +204,15 @@ impl<'a> LuauCodegen<'a> {
                 }
             }
             IterConsumer::ForEach { .. } => {}
+            IterConsumer::For { label, .. } => {
+                let flag = label.as_ref().map(|name| {
+                    let flag = self.fresh_tmp(&format!("brk_{name}"));
+                    self.writeln(&format!("local {flag}: boolean = false"));
+                    flag
+                });
+                self.loop_result_var.push(None);
+                self.loop_labels.push((label.clone(), flag));
+            }
         }
 
         self.writeln(&header);
@@ -183,20 +225,25 @@ impl<'a> LuauCodegen<'a> {
         }
 
         // Adapter stages (with inline-map optimization for final simple `.map()`)
-        let stage_count = plan.stages.len();
+        let stage_count = stages.len();
         let can_inline_final_map = matches!(
             plan.consumer,
             IterConsumer::Sum | IterConsumer::Product | IterConsumer::Collect
         );
 
-        for (s_idx, stage) in plan.stages.iter().enumerate() {
+        for (s_idx, stage) in stages.iter().enumerate() {
+            let (counter, stride) = &counters[s_idx];
             match stage {
-                IterStage::Skip(_) => {
-                    let sv = &counters[s_idx];
-                    self.writeln(&format!("if {} > 0 then {} -= 1; continue end", sv, sv));
+                IterStage::Skip(_) | IterStage::StepBy(_) => {
+                    self.writeln(&format!(
+                        "if {counter} > 0 then {counter} -= 1; continue end"
+                    ));
+                    if matches!(stage, IterStage::StepBy(_)) {
+                        self.writeln(&format!("{counter} = {stride} - 1"));
+                    }
                 }
                 IterStage::Take(_) => {
-                    self.writeln(&format!("{} -= 1", counters[s_idx]));
+                    self.writeln(&format!("{counter} -= 1"));
                 }
                 IterStage::Filter { param, pred } => {
                     let prev = self.var_renames.insert(param.clone(), item_expr.clone());
@@ -218,13 +265,12 @@ impl<'a> LuauCodegen<'a> {
                     }
                 }
                 IterStage::Enumerate => {
-                    let ev = &counters[s_idx];
                     let next_item = self.fresh_tmp("en");
                     self.writeln(&format!(
                         "local {} = {{ _0 = {}, _1 = {} }}",
-                        next_item, ev, item_expr
+                        next_item, counter, item_expr
                     ));
-                    self.writeln(&format!("{} += 1", ev));
+                    self.writeln(&format!("{counter} += 1"));
                     item_expr = next_item;
                 }
             }
@@ -296,6 +342,10 @@ impl<'a> LuauCodegen<'a> {
                     ));
                 }
             }
+            IterConsumer::For { pat, body, .. } => {
+                self.emit_pattern_bindings(pat, &item_expr, true);
+                self.emit_block_body(body, None);
+            }
             IterConsumer::ForEach { param, body } => {
                 let prev = self.var_renames.insert(param.clone(), item_expr.clone());
                 self.emit_expr_as_stmt(body);
@@ -321,5 +371,10 @@ impl<'a> LuauCodegen<'a> {
 
         self.indent -= 1;
         self.writeln("end");
+        if matches!(plan.consumer, IterConsumer::For { .. }) {
+            self.loop_labels.pop();
+            self.loop_result_var.pop();
+            self.propagate_outer_break_checks();
+        }
     }
 }

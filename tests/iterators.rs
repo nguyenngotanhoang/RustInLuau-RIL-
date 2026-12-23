@@ -1,56 +1,8 @@
+mod common;
+
+use common::{check, check_run};
 use rsluau::optimize::OptLevel;
 use rsluau::{compile_source, CompileOptions};
-use std::fs;
-use std::process::Command;
-
-fn check(name: &str, source: &str, expected: &str) {
-    for opt_level in [OptLevel::O0, OptLevel::O1, OptLevel::O2, OptLevel::O3] {
-        let opts = CompileOptions {
-            opt_level,
-            ..Default::default()
-        };
-        let result = compile_source(name, source, None, &opts);
-        assert!(
-            !result.diagnostics.has_errors(),
-            "{:?}: {}",
-            opt_level,
-            result.diagnostics.render_all(&result.sources, false)
-        );
-        let path =
-            std::env::temp_dir().join(format!("rsluau_iter_{}_{}.luau", name, std::process::id()));
-        fs::write(&path, &result.luau_code).unwrap();
-        for (tool, args, output) in [
-            ("luau-analyze", &[][..], ""),
-            ("luau", &[][..], expected),
-            ("luau", &["--codegen"][..], expected),
-        ] {
-            let local = std::env::var_os("HOME")
-                .map(|home| std::path::PathBuf::from(home).join(".local/bin").join(tool))
-                .filter(|path| path.exists());
-            let run = Command::new(local.unwrap_or_else(|| tool.into()))
-                .args(args)
-                .arg(&path)
-                .output()
-                .unwrap();
-            assert!(
-                run.status.success() && run.stderr.is_empty(),
-                "{opt_level:?} {tool}: {}{}\n{}",
-                String::from_utf8_lossy(&run.stderr),
-                String::from_utf8_lossy(&run.stdout),
-                result.luau_code
-            );
-            assert_eq!(
-                String::from_utf8_lossy(&run.stdout)
-                    .trim()
-                    .replace("\r\n", "\n"),
-                output,
-                "{opt_level:?} {tool}\n{}",
-                result.luau_code
-            );
-        }
-        fs::remove_file(path).unwrap();
-    }
-}
 
 #[test]
 fn independent_stage_counters() {
@@ -160,4 +112,150 @@ fn main() {
     assert!(!result.diagnostics.has_errors());
     assert_eq!(result.stats.ranges_specialized, 0);
     assert_eq!(result.luau_code.matches("for _it_").count(), 2);
+}
+
+#[test]
+fn step_by_ranges_and_slices() {
+    let source = r#"
+fn main() {
+    let a = (1..=10).step_by(3).sum();
+    let b = (1..10).step_by(3).count();
+    let c = (-4..=5).step_by(3).map(|v| v * v).sum();
+    let d = (0..0).step_by(2).count();
+    let xs = vec![1, 2, 3, 4, 5, 6, 7];
+    let e = xs.iter().step_by(2).sum();
+    let ys = [7, 8, 9, 10];
+    let f = ys.iter().step_by(3).sum();
+    let mut zs: BufferVec<i32> = BufferVec::new();
+    zs.push(10);
+    zs.push(20);
+    zs.push(30);
+    let g = zs.iter().step_by(2).sum();
+    println!("{} {} {} {} {} {} {}", a, b, c, d, e, f, g);
+}
+"#;
+    check("steps", source, "22 3 46 0 16 17 40");
+    let opts = CompileOptions {
+        opt_level: OptLevel::O3,
+        ..Default::default()
+    };
+    let result = compile_source("steps", source, None, &opts);
+    assert!(result.luau_code.contains("local a: number = 22"));
+    assert!(result.luau_code.contains("local b: number = 3"));
+    assert!(result.luau_code.contains("= -4, 5, 3 do"));
+    assert!(result.luau_code.contains("= 1, #xs, 2 do"));
+}
+
+#[test]
+fn step_by_preserves_stage_order() {
+    check(
+        "adapters",
+        r#"
+fn jump() -> usize { println!("step"); 2 }
+fn trace(x: i32) -> i32 { println!("item {}", x); x }
+fn main() {
+    let a = (1..=15).skip(1).step_by(3).take(3).sum();
+    let b = (1..=15).step_by(3).skip(1).take(3).sum();
+    let c = (1..=20).filter(|x| x % 2 == 0).step_by(2).step_by(3).sum();
+    let d = (1..=9).enumerate().step_by(2).map(|pair| pair.0).sum();
+    let e = (1..=9).step_by(2).enumerate().map(|pair| pair.0).sum();
+    let xs = vec![1, 2, 3, 4, 5, 6];
+    let f = xs.iter().filter(|x| x > 1).step_by(jump()).take(2).sum();
+    let g = (1..8).map(|x| trace(x)).step_by(jump()).take(2).sum();
+    let h = (1..5).step_by(jump()).sum();
+    println!("{} {} {} {} {} {} {} {}", a, b, c, d, e, f, g, h);
+}
+"#,
+        "step\nstep\nitem 1\nitem 2\nitem 3\nstep\n15 21 16 20 10 6 4 4",
+    );
+}
+
+#[test]
+fn step_by_rejects_invalid_arguments() {
+    for arg in ["", "1, 2", "true", "1.5", "0", "-1", "\"2\""] {
+        let source = format!("fn main() {{ let n = (1..10).step_by({arg}).count(); }}");
+        let out = compile_source("invalid", &source, None, &CompileOptions::default());
+        let errors = out.diagnostics.render_all(&out.sources, false);
+        assert!(
+            errors.contains("E0002") && errors.contains("step_by"),
+            "{arg}: {errors}"
+        );
+    }
+    check_run(
+        "zero_step",
+        r#"
+fn zero() -> usize { 0 }
+fn main() {
+    let n = (0..0).step_by(zero()).count();
+    println!("{}", n);
+}
+"#,
+        Err("step_by requires a positive integer"),
+    );
+}
+
+#[test]
+fn step_by_for_loops_support_patterns_and_control_flow() {
+    check(
+        "for_steps",
+        r#"
+fn main() {
+    let mut total = 0;
+    for x in (1..=10).step_by(2) {
+        if x == 3 { continue; }
+        if x > 6 { break; }
+        total += x;
+    }
+    let xs = vec![2, 4, 6, 8, 10, 12];
+    for (idx, val) in xs.iter().step_by(2).enumerate() {
+        println!("{} {}", idx, val);
+    }
+    for y in (1..=10).filter(|v| v % 2 == 0).step_by(2).take(2) {
+        let nested = (0..y).step_by(2).sum();
+        total += nested;
+    }
+    println!("{}", total);
+}
+"#,
+        "0 2\n1 6\n2 10\n12",
+    );
+}
+
+#[test]
+fn for_loops_preserve_fused_adapter_order() {
+    check(
+        "for_chain",
+        r#"
+fn main() {
+    let mut total = 0;
+    for x in (0..10).filter(|v| v % 2 == 0).take(3) {
+        total += x;
+    }
+    let xs = vec![1, 2, 3, 4, 5];
+    for (idx, val) in xs.iter().skip(1).map(|v| v * 2).enumerate().take(2) {
+        println!("{} {}", idx, val);
+    }
+    for plain in 1..=2 {
+        total += plain;
+    }
+    for data in xs.iter() {
+        total += data;
+    }
+    println!("{}", total);
+}
+"#,
+        "0 4\n1 6\n24",
+    );
+}
+
+#[test]
+fn storing_an_unconsumed_adapter_reports_an_error() {
+    let src = "fn main() { let steps = (0..5).step_by(2); }";
+    let out = compile_source("stored", src, None, &CompileOptions::default());
+    assert!(out.diagnostics.has_errors());
+    assert!(out
+        .diagnostics
+        .render_all(&out.sources, false)
+        .contains(".collect()"));
+    assert!(out.luau_code.is_empty());
 }

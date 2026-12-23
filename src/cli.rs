@@ -1,3 +1,5 @@
+mod project;
+
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -18,6 +20,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Debug, Clone)]
 struct CommonFlags {
     opts: CompileOptions,
+    explicit_opt: bool,
     output: Option<PathBuf>,
     use_codegen: bool,
     luau_analyze: bool,
@@ -38,6 +41,7 @@ impl Default for CommonFlags {
         let color = env::var("NO_COLOR").is_err();
         Self {
             opts: CompileOptions::default(),
+            explicit_opt: false,
             output: None,
             use_codegen: true, // default fast native codegen!
             luau_analyze: false,
@@ -72,7 +76,14 @@ pub fn run_cli(args: &[String]) {
         return;
     }
 
-    let flags = parse_flags(rest);
+    let mut flags = parse_flags(rest);
+    if flags.opts.emit != EmitKind::Luau
+        && (matches!(cmd, "check" | "run" | "bench")
+            || cmd == "watch" && (flags.run_on_watch || flags.luau_analyze))
+    {
+        fatal("this command requires --emit=luau");
+    }
+    project::configure(cmd, &mut flags);
 
     match cmd {
         "build" => cmd_build(&flags),
@@ -112,19 +123,14 @@ fn parse_flags(args: &[String]) -> CommonFlags {
                     val
                 )),
             }
-        } else if a == "-O0" {
-            f.opts.opt_level = OptLevel::O0;
-        } else if a == "-O1" {
-            f.opts.opt_level = OptLevel::O1;
-        } else if a == "-O2" || a == "--release" {
+        } else if a == "--release" {
+            f.explicit_opt = true;
             f.opts.opt_level = OptLevel::O2;
-        } else if a == "-O3" {
-            f.opts.opt_level = OptLevel::O3;
-        } else if let Some(val) = a.strip_prefix("--opt-level=") {
-            match OptLevel::parse(val) {
-                Some(lv) => f.opts.opt_level = lv,
-                None => fatal(&format!("invalid opt-level `{}` (expected: 0, 1, 2, 3)", val)),
-            }
+        } else if let Some(val) = a.strip_prefix("-O").or_else(|| a.strip_prefix("--opt-level=")) {
+            f.explicit_opt = true;
+            f.opts.opt_level = OptLevel::parse(val).unwrap_or_else(|| {
+                fatal(&format!("invalid opt-level `{}` (expected: 0, 1, 2, 3)", val))
+            });
         } else if let Some(val) = a.strip_prefix("--emit=") {
             match EmitKind::parse(val) {
                 Some(ek) => f.opts.emit = ek,
@@ -224,7 +230,7 @@ fn cmd_build(f: &CommonFlags) {
                     if res.diagnostics.has_errors() {
                         err_count += 1;
                     } else {
-                        let out_file = rojo_output_path(&out_dir.join(rel), res.script_kind, f.rojo_naming);
+                        let out_file = output_path(&out_dir.join(rel), res.script_kind, f);
                         if let Err(e) = write_output(file, &out_file, &res) {
                             eprintln!("failed writing `{}`: {}", out_file.display(), e);
                             err_count += 1;
@@ -260,11 +266,7 @@ fn cmd_build(f: &CommonFlags) {
     }
 
     let res = compile_file_or_exit(&path, &f.opts, f.color);
-    let out_path = f.output.clone().unwrap_or_else(|| match f.opts.emit {
-        EmitKind::Luau => rojo_output_path(&path, res.script_kind, f.rojo_naming),
-        EmitKind::Ast => path.with_extension("ast.txt"),
-        EmitKind::Tokens => path.with_extension("tokens.txt"),
-    });
+    let out_path = f.output.clone().unwrap_or_else(|| output_path(&path, res.script_kind, f));
     if let Err(e) = write_output(&path, &out_path, &res) {
         fatal(&format!("failed to write `{}`: {}", out_path.display(), e));
     }
@@ -327,107 +329,66 @@ fn cmd_check(f: &CommonFlags) {
     let target = require_input(f, "check");
     let path = PathBuf::from(&target);
 
-    if f.all_modes {
-        let src = fs::read_to_string(&path).unwrap_or_else(|e| fatal(&e.to_string()));
-        println!(
-            "{} {}",
-            paint(f.color, "1;36", "Safety Matrix for"),
-            path.display()
-        );
-        for mode in [SafetyMode::Easy, SafetyMode::Ergonomic, SafetyMode::Strict] {
-            let mut mopts = f.opts.clone();
-            mopts.force_safety = Some(mode);
-            let res = compile_source(&path.display().to_string(), &src, path.parent(), &mopts);
-            if res.diagnostics.has_errors() {
-                let codes: Vec<&str> = res
-                    .diagnostics
-                    .items
-                    .iter()
-                    .filter_map(|d| d.code)
-                    .collect();
-                println!(
-                    "  {:<10} : {} ({} error(s): {})",
-                    mode.as_str(),
-                    paint(f.color, "1;31", "FAIL"),
-                    res.diagnostics.error_count(),
-                    codes.join(", ")
-                );
-            } else {
-                println!(
-                    "  {:<10} : {} ({:.2} ms)",
-                    mode.as_str(),
-                    paint(f.color, "1;32", "PASS"),
-                    res.compile_ms
-                );
-            }
-        }
-        return;
-    }
-
     let files = if path.is_dir() {
         collect_rsluau_files(&path)
     } else {
         vec![path]
     };
-    let mut failed = 0usize;
+    if files.is_empty() {
+        fatal(&format!("no `.rsluau` files found in `{}`", target));
+    }
+    let modes = [Some(SafetyMode::Easy), Some(SafetyMode::Ergonomic), Some(SafetyMode::Strict)];
+    let mut failed = false;
     for file in &files {
-        let res = match compile_file(file, &f.opts) {
-            Ok(r) => r,
+        let src = match fs::read_to_string(file) {
+            Ok(src) => src,
             Err(e) => {
                 eprintln!("error reading `{}`: {}", file.display(), e);
-                failed += 1;
+                failed = true;
                 continue;
             }
         };
-        if !res.diagnostics.items.is_empty() {
-            eprint!("{}", res.diagnostics.render_all(&res.sources, f.color));
+        let single = [f.opts.force_safety];
+        let selected: &[_] = if f.all_modes { &modes } else { &single };
+        if f.all_modes {
+            println!("{} {}", paint(f.color, "1;36", "Safety Matrix for"), file.display());
         }
-        if res.diagnostics.has_errors() {
-            failed += 1;
-            continue;
-        }
-        if f.show_stats {
-            print_stats(&res, f.color);
-        }
-        if f.luau_analyze {
-            let tmp = temp_luau_path("analyze");
-            let _ = fs::write(&tmp, &res.luau_code);
-            let out = Command::new(find_luau_tool("luau-analyze")).arg(&tmp).output();
-            let _ = fs::remove_file(&tmp);
-            match out {
-                Ok(o) if o.status.success() => {
-                    let warns = String::from_utf8_lossy(&o.stdout);
-                    let w_trim = warns.trim();
-                    if !w_trim.is_empty() {
-                        eprintln!("{}", w_trim);
-                    }
-                    println!(
-                        "{} {} (rsluau + luau-analyze, safety={}, {:.2} ms)",
-                        paint(f.color, "1;32", "OK"),
-                        file.display(),
-                        res.safety_used,
-                        res.compile_ms
-                    );
-                }
-                Ok(o) => {
-                    eprint!("{}", String::from_utf8_lossy(&o.stdout));
-                    eprint!("{}", String::from_utf8_lossy(&o.stderr));
-                    failed += 1;
-                }
-                Err(e) => fatal(&format!("failed to invoke `luau-analyze`: {}", e)),
+        for &mode in selected {
+            let mut opts = f.opts.clone();
+            opts.force_safety = mode;
+            let res = compile_source(&file.to_string_lossy(), &src, file.parent(), &opts);
+            let mut ok = !res.diagnostics.has_errors();
+            if !res.diagnostics.items.is_empty() {
+                eprint!("{}", res.diagnostics.render_all(&res.sources, f.color));
             }
-        } else {
-            println!(
-                "{} {} (safety={}, -O{}, {:.2} ms)",
-                paint(f.color, "1;32", "OK"),
-                file.display(),
-                res.safety_used,
-                res.opt_level.as_num(),
-                res.compile_ms
-            );
+            if ok && f.show_stats {
+                print_stats(&res, f.color);
+            }
+            if ok && f.luau_analyze {
+                let tmp = temp_luau_path("analyze");
+                fs::write(&tmp, &res.luau_code).unwrap_or_else(|e| fatal(&e.to_string()));
+                let status = Command::new(find_luau_tool("luau-analyze")).arg(&tmp).status();
+                let _ = fs::remove_file(tmp);
+                ok = status.unwrap_or_else(|e| fatal(&format!("failed to invoke luau-analyze: {}", e))).success();
+            }
+            failed |= !ok;
+            if f.all_modes {
+                let status = if ok { paint(f.color, "1;32", "PASS") } else { paint(f.color, "1;31", "FAIL") };
+                let codes: Vec<_> = res.diagnostics.items.iter().filter_map(|d| d.code).collect();
+                println!("  {:<10} : {} ({:.2} ms) {}", res.safety_used.as_str(), status, res.compile_ms, codes.join(", "));
+            } else if ok {
+                println!(
+                    "{} {} (safety={}, -O{}, {:.2} ms)",
+                    paint(f.color, "1;32", "OK"),
+                    file.display(),
+                    res.safety_used,
+                    res.opt_level.as_num(),
+                    res.compile_ms
+                );
+            }
         }
     }
-    if failed > 0 {
+    if failed {
         process::exit(1);
     }
 }
@@ -530,7 +491,7 @@ fn cmd_watch(f: &CommonFlags) {
                     } else {
                         file.file_name().map(Path::new).unwrap_or(&file)
                     };
-                    rojo_output_path(&out.join(rel), res.script_kind, f.rojo_naming)
+                    output_path(&out.join(rel), res.script_kind, f)
                 } else {
                     out.clone()
                 };
@@ -829,6 +790,9 @@ fn cmd_init(f: &CommonFlags) {
             .map(|s| s.as_str())
             .unwrap_or("my_rsluau_app"),
     );
+    if !matches!(f.template.as_str(), "cli" | "ecs" | "roblox") {
+        fatal("expected --template=cli, ecs or roblox");
+    }
     let src_dir = dir.join("src");
     if let Err(e) = fs::create_dir_all(&src_dir) {
         fatal(&format!("failed creating `{}`: {}", src_dir.display(), e));
@@ -839,7 +803,7 @@ fn cmd_init(f: &CommonFlags) {
         dir.file_name().and_then(|s| s.to_str()).unwrap_or("app"),
         f.template
     );
-    let _ = fs::write(dir.join("rsluau.toml"), manifest);
+    let mut files = vec![(dir.join("rsluau.toml"), manifest.as_str())];
 
     let (main_file, starter) = match f.template.as_str() {
         "roblox" => {
@@ -867,10 +831,7 @@ fn cmd_init(f: &CommonFlags) {
   }
 }
 "#;
-            let _ = fs::write(dir.join("default.project.json"), rojo);
-            let _ = fs::create_dir_all(src_dir.join("shared"));
-            let _ = fs::create_dir_all(src_dir.join("server"));
-            let _ = fs::create_dir_all(src_dir.join("client"));
+            files.push((dir.join("default.project.json"), rojo));
 
             let server_src = r#"#![server]
 #![safety(strict)]
@@ -920,8 +881,8 @@ fn main() {
     println!("HUD Client initialized");
 }
 "#;
-            let _ = fs::write(src_dir.join("server/GameServer.rsluau"), server_src);
-            let _ = fs::write(src_dir.join("client/HudController.rsluau"), client_src);
+            files.push((src_dir.join("server/GameServer.rsluau"), server_src));
+            files.push((src_dir.join("client/HudController.rsluau"), client_src));
             (
                 src_dir.join("shared/Combat.rsluau"),
                 r#"#![module]
@@ -967,10 +928,7 @@ fn main() {
         ),
         _ => (
             src_dir.join("main.rsluau"),
-            r#"// Starter RustInLuau app — run: rsluau run src/main.rsluau --time
-#![safety(ergonomic)]
-
-#[derive(Debug, Clone, PartialEq)]
+            r#"#[derive(Debug, Clone, PartialEq)]
 struct Player {
     name: String,
     hp: f64,
@@ -997,8 +955,21 @@ fn main() {
         ),
     };
 
-    if let Err(e) = fs::write(&main_file, starter) {
-        fatal(&format!("failed writing `{}`: {}", main_file.display(), e));
+    files.push((main_file.clone(), starter));
+    for (path, _) in &files {
+        if path.symlink_metadata().is_ok() {
+            fatal(&format!("refusing to overwrite existing file `{}`", path.display()));
+        }
+    }
+    for (path, contents) in files {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap_or_else(|e| fatal(&e.to_string()));
+        }
+        let result = fs::OpenOptions::new().create_new(true).write(true).open(&path)
+            .and_then(|mut file| file.write_all(contents.as_bytes()));
+        if let Err(e) = result {
+            fatal(&format!("failed writing `{}`: {}", path.display(), e));
+        }
     }
     println!(
         "{} `{}` project at {}",
@@ -1010,6 +981,14 @@ fn main() {
         println!("  next: rsluau build {}/src -o {}/dist --rojo && rojo serve", dir.display(), dir.display());
     } else {
         println!("  next: rsluau run {}", main_file.display());
+    }
+}
+
+fn output_path(base: &Path, kind: ScriptKind, f: &CommonFlags) -> PathBuf {
+    match f.opts.emit {
+        EmitKind::Luau => rojo_output_path(base, kind, f.rojo_naming),
+        EmitKind::Ast => base.with_extension("ast.txt"),
+        EmitKind::Tokens => base.with_extension("tokens.txt"),
     }
 }
 
@@ -1144,7 +1123,7 @@ fn collect_rsluau_files(dir: &Path) -> Vec<PathBuf> {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.is_dir() {
+            if p.is_dir() && !p.is_symlink() {
                 let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
                 if !matches!(name, "target" | ".git" | "dist") {
                     out.extend(collect_rsluau_files(&p));
@@ -1196,12 +1175,12 @@ fn print_main_help() {
     println!(
         "\x1b[1;36mRustInLuau (rsluau)\x1b[0m v{} — Rust-to-Luau (--!strict --!native) Compiler & Toolchain\n\n\
          \x1b[1mCOMMANDS:\x1b[0m\n  \
-           build   <file|dir>   Compile .rsluau file(s) to clean --!strict --!native .luau\n  \
-           run     <file>       Compile and execute via `luau --codegen` (or `--vm`)\n  \
-           check   <file|dir>   Type & borrow check (supports `--all-modes` & `--luau-analyze`)\n  \
-           inspect <file>       Print syntax-highlighted generated Luau directly to stdout\n  \
-           watch   <file|dir>   Auto-rebuild (and optionally `--run`) on file changes\n  \
-           bench   <file>       Benchmark compiled Luau (`--runs=N`, `--compare-vm`)\n  \
+           build   [file|dir]   Compile .rsluau file(s) to clean --!strict --!native .luau\n  \
+           run     [file]       Compile and execute via `luau --codegen` (or `--vm`)\n  \
+           check   [file|dir]   Type & borrow check (supports `--all-modes` & `--luau-analyze`)\n  \
+           inspect [file]       Print syntax-highlighted generated Luau directly to stdout\n  \
+           watch   [file|dir]   Auto-rebuild (and optionally `--run`) on file changes\n  \
+           bench   [file]       Benchmark compiled Luau (`--runs=N`, `--compare-vm`)\n  \
            repl                 Interactive Rust-in-Luau playground & learning REPL\n  \
            explain [CODE|--list] Explain compiler error codes (`E0001`..`E0027`)\n  \
            init    <dir>        Scaffold starter project (`--template=cli|roblox|ecs`)\n\n\
@@ -1215,6 +1194,7 @@ fn print_main_help() {
            --emit=<luau|ast|tokens>          Choose compiler output format\n  \
            --stats                           Print optimization & DCE metrics\n  \
            --no-color                        Disable ANSI color output\n\n\
+         Omit the input to use the nearest rsluau.toml, or pass its path directly.\n\n\
          Run `rsluau <command> --help` for command-specific options.",
         VERSION
     );
@@ -1223,27 +1203,27 @@ fn print_main_help() {
 fn print_cmd_help(cmd: &str) {
     match cmd {
         "build" => println!(
-            "Usage: rsluau build <file|dir> [-o <out>] [OPTIONS]\n\
+            "Usage: rsluau build [file|dir] [-o <out>] [OPTIONS]\n\
              Options: --safety=..., -O0|-O1|-O2|-O3, --module, --rojo, --annotate, --minify, --emit=luau|ast|tokens, --stats"
         ),
         "run" => println!(
-            "Usage: rsluau run <file> [OPTIONS]\n\
+            "Usage: rsluau run [file] [OPTIONS]\n\
              Options: --codegen (default), --vm, --time, --safety=..., -O0|-O1|-O2|-O3, --stats"
         ),
         "check" => println!(
-            "Usage: rsluau check <file|dir> [OPTIONS]\n\
+            "Usage: rsluau check [file|dir] [OPTIONS]\n\
              Options: --safety=..., --all-modes, --luau-analyze, --stats"
         ),
         "inspect" => println!(
-            "Usage: rsluau inspect <file> [OPTIONS]\n\
+            "Usage: rsluau inspect [file] [OPTIONS]\n\
              Options: --safety=..., -O0|-O1|-O2|-O3, --annotate, --minify, --emit=luau|ast|tokens, --stats, --no-color"
         ),
         "watch" => println!(
-            "Usage: rsluau watch <file|dir> [-o <out>] [OPTIONS]\n\
+            "Usage: rsluau watch [file|dir] [-o <out>] [OPTIONS]\n\
              Options: --run, --codegen|--vm, --luau-analyze, --rojo, --safety=..., -O0|-O1|-O2|-O3"
         ),
         "bench" => println!(
-            "Usage: rsluau bench <file> [OPTIONS]\n\
+            "Usage: rsluau bench [file] [OPTIONS]\n\
              Options: --runs=N (default 5), --compare-vm, --safety=..., -O0|-O1|-O2|-O3"
         ),
         "repl" => println!(

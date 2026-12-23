@@ -315,9 +315,7 @@ impl<'a> LuauCodegen<'a> {
                     Type::U16 => format!("bit32.band(math.floor({}), 0xFFFF)", self.emit_expr(inner)),
                     Type::U32 | Type::USize => format!("bit32.bor({}, 0)", self.emit_expr(inner)),
                     Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::ISize if src_is_float => {
-                        let v = self.emit_expr(inner);
-                        let out = format!("if {} >= 0 then math.floor({}) else math.ceil({})", v, v, v);
-                        if parent_prec > 0 { format!("({})", out) } else { out }
+                        format!("(math.modf({}) + 0)", self.emit_expr(inner))
                     }
                     _ => self.emit_expr_prec(inner, parent_prec),
                 }
@@ -1555,7 +1553,7 @@ impl<'a> LuauCodegen<'a> {
     }
 }
 
-fn format_plus_one(idx_expr: &Expr, idx_s: &str) -> String {
+pub(super) fn format_plus_one(idx_expr: &Expr, idx_s: &str) -> String {
     if let ExprKind::Int(n, _) = idx_expr.kind {
         return format!("{}", i128::from(n) + 1);
     }

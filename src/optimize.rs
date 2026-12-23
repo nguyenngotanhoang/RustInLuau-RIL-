@@ -51,6 +51,7 @@ pub enum IterStage {
     Enumerate,
     Take(Expr),
     Skip(Expr),
+    StepBy(Expr),
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +70,7 @@ pub enum IterConsumer {
     All { param: String, pred: Expr },
     Find { param: String, pred: Expr },
     ForEach { param: String, body: Expr },
+    For { label: Option<String>, pat: Pattern, body: Block },
     Min,
     Max,
 }
@@ -131,6 +133,16 @@ impl FusedIterPlan {
                     };
                     stride = k;
                     first += (-first).rem_euclid(k);
+                }
+                IterStage::StepBy(n) => {
+                    let Some(next) = small_int(n)
+                        .filter(|n| *n > 0)
+                        .and_then(|n| stride.checked_mul(n))
+                        .filter(|step| i32::try_from(*step).is_ok())
+                    else {
+                        break;
+                    };
+                    stride = next;
                 }
                 IterStage::Skip(n) => {
                     let Some(skip) = small_int(n).filter(|n| *n >= 0) else {
@@ -1280,7 +1292,9 @@ fn detect_fused_iters_in_expr(expr: &Expr, types: &TypeTable, info: &mut Optimiz
     if let Some(plan) = try_extract_iter_plan(expr, types) {
         info.fused_iters.insert(expr.span, plan);
         info.stats.iterators_fused += 1;
-        return;
+        if !matches!(expr.kind, ExprKind::For { .. }) {
+            return;
+        }
     }
 
     match &expr.kind {
@@ -1383,6 +1397,26 @@ fn detect_fused_iters_in_expr(expr: &Expr, types: &TypeTable, info: &mut Optimiz
 }
 
 fn try_extract_iter_plan(expr: &Expr, types: &TypeTable) -> Option<FusedIterPlan> {
+    if let ExprKind::For { label, pat, iter, body } = &expr.kind {
+        if !matches!(types.expr_types.get(&iter.span)?, Type::Iterator(_)) {
+            return None;
+        }
+        let mut stages = Vec::new();
+        let source = unwind_iter_chain(iter, types, &mut stages)?;
+        if stages.is_empty() {
+            return None;
+        }
+        stages.reverse();
+        return Some(FusedIterPlan {
+            source,
+            stages,
+            consumer: IterConsumer::For {
+                label: label.clone(),
+                pat: pat.clone(),
+                body: body.clone(),
+            },
+        });
+    }
     let ExprKind::MethodCall {
         receiver,
         method,
@@ -1513,6 +1547,10 @@ fn unwind_iter_chain(
             }
             "take" => {
                 stages_rev.push(IterStage::Take(args.first()?.clone()));
+                unwind_iter_chain(receiver, types, stages_rev)
+            }
+            "step_by" => {
+                stages_rev.push(IterStage::StepBy(args.first()?.clone()));
                 unwind_iter_chain(receiver, types, stages_rev)
             }
             "skip" => {

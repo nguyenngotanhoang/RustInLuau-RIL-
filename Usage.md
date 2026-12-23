@@ -47,6 +47,30 @@ rsluau inspect examples/03_packed_ecs_and_iterators.rsluau --annotate --stats
 
 ## CLI Commands
 
+### Project commands
+
+Run these from a new project to use its settings.
+
+```bash
+rsluau init my_game --template=roblox
+cd my_game
+rsluau check --all-modes
+rsluau build -O3
+rsluau watch
+```
+
+With no input path, the CLI looks for the nearest `rsluau.toml` in the working directory or its parents. You can also pass its path directly. Explicit source files and directories keep the standalone behavior.
+
+| Command | Project default |
+| --- | --- |
+| `build` and `watch` | Read `src/` and write to `dist/`. Use `-o` to override the destination. |
+| `check` | Check all source files under `src/`. |
+| `run`, `inspect` and `bench` | Use `src/main.rsluau`. For projects without this file, pass a specific source file. |
+
+The reader supports one setting per line in the generated `[project]` section. It reads `safety`, `opt_level` and `template`. The Roblox template enables Rojo naming. CLI options take priority, followed by file safety directives and project defaults. Restart `watch` after changing the manifest.
+
+The `init` command checks for existing starter files before writing. Directory builds and watches keep AST and token dumps in separate `.ast.txt` and `.tokens.txt` files.
+
 ### `rsluau build <file|dir>`
 
 Compiles a single `.rsluau` file or recursively compiles every `.rsluau` file inside a directory.
@@ -97,7 +121,7 @@ rsluau run main.rsluau --vm   # run on the standard Luau VM instead of --codegen
 
 ### `rsluau check <file|dir>`
 
-Runs the type checker and borrow checker without writing an output file.
+Runs the type checker and borrow checker without writing an output file. With `--all-modes`, every file is checked under easy, ergonomic and strict modes. The process returns exit code 1 if any check fails or the input directory is empty.
 
 ```bash
 # Verify both rsluau and Luau's own strict type checker
@@ -177,6 +201,23 @@ Set the safety mode either with a top-of-file directive or via `--safety=...` on
 #![safety(strict)]    // adds &T / &mut T borrow checker with NLL (E0021..E0027)
 ```
 
+## Iterator steps and loops
+
+`step_by(n)` takes the first item, then every nth item. The step must be a positive integer. The compiler rejects invalid literals and checks dynamic steps once at runtime.
+
+```rust
+fn main() {
+    let total = (1..=10).step_by(3).sum();
+    println!("{}", total);
+    let xs = vec![2, 4, 6, 8, 10, 12];
+    for (idx, value) in xs.iter().step_by(2).enumerate() {
+        println!("{} {}", idx, value);
+    }
+}
+```
+
+The sum is 22. The loop visits 2, 6 and 10 at indices 0, 1 and 2. Keep the chain together in a loop or finish it with a consumer such as `sum()`, `count()` or `collect()`. Storing an unfinished adapter chain in a local variable is unsupported.
+
 ## Fast Contiguous Memory with `#[packed]` and `BufferVec<T>`
 
 Mark plain numeric/bool structs with `#[packed]` to store them directly inside a Luau `buffer`:
@@ -250,7 +291,7 @@ cargo test --locked --manifest-path editors/lsp/Cargo.toml
 
 Point a standard LSP client at `editors/lsp/target/release/rsluau-lsp` (add `.exe` on Windows). Use stdio transport and associate `*.rsluau` files with the language ID `rsluau`.
 
-The server checks the full text on open and change. Completion, hover, go-to-definition and the document outline use top-level names in the active file. Navigation matches names and can be ambiguous when a local binding shadows a declaration. Imported modules are read from disk. Save dependency changes before editing the entry file. A VS Code client extension is not bundled.
+The server accepts incremental UTF-16 edits, including CRLF line endings. It applies each batch in order, rejects stale versions and rechecks the whole document after a successful batch. Find References lists direct calls to top-level functions in the current file and skips ambiguous names. Completion, hover, go-to-definition and the document outline use top-level names in the active file. Navigation matches names and can be ambiguous when a local binding shadows a declaration. Imported modules are read from disk. Save dependency changes before editing the entry file. A VS Code client extension is not bundled.
 
 ## Running Tests and Benchmarks
 

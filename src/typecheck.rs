@@ -669,6 +669,19 @@ impl<'a> TypeChecker<'a> {
                     let ann = ty.as_ref().map(|t| self.resolve_type_expr(t, &gset));
                     let init_ty = if let Some(expr) = init {
                         let actual = self.check_expr(expr, ann.as_ref());
+                        if matches!(actual, Type::Iterator(_))
+                            && matches!(&expr.kind, ExprKind::MethodCall { method, .. }
+                                if matches!(method.as_str(), "step_by" | "filter" | "map" | "skip" | "take" | "enumerate"))
+                        {
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0002",
+                                    "iterator adapters cannot be stored directly",
+                                    expr.span,
+                                )
+                                .with_help("consume the chain in a for loop or call .collect() to store its values"),
+                            );
+                        }
                         if let Some(a) = &ann {
                             self.expect_compatible(a, &actual, expr.span);
                             a.clone()
@@ -2119,6 +2132,7 @@ impl<'a> TypeChecker<'a> {
             },
 
             Type::BufferVec(elem) => match method {
+                "iter" | "into_iter" => Type::Iterator(elem.clone()),
                 "push" => {
                     self.check_target_mutability(receiver);
                     if let Some(a) = args.first() {
@@ -2358,6 +2372,32 @@ impl<'a> TypeChecker<'a> {
                     Type::USize,
                     elem.as_ref().clone(),
                 ]))),
+                "step_by" => {
+                    if let [arg] = args {
+                        let ty = self.check_expr(arg, Some(&Type::USize));
+                        let invalid = match &arg.kind {
+                            ExprKind::Int(n, _) => *n <= 0,
+                            ExprKind::Unary { op: UnaryOp::Neg, expr } => {
+                                matches!(expr.kind, ExprKind::Int(..))
+                            }
+                            _ => false,
+                        };
+                        if invalid || !ty.is_int() && !matches!(ty, Type::Error | Type::Unknown) {
+                            self.diags.push(Diagnostic::error(
+                                "E0002",
+                                "`step_by` requires a positive integer",
+                                arg.span,
+                            ));
+                        }
+                    } else {
+                        self.diags.push(Diagnostic::error(
+                            "E0002",
+                            "`step_by` expects exactly one argument",
+                            span,
+                        ));
+                    }
+                    Type::Iterator(elem.clone())
+                }
                 "take" | "skip" => {
                     if let Some(a) = args.first() {
                         let _ = self.check_expr(a, Some(&Type::USize));

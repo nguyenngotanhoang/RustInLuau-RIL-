@@ -259,122 +259,136 @@ impl<'a> LuauCodegen<'a> {
     // ==================== ASSIGNMENTS (with hoisted BufferVec support!) ====================
 
     pub(crate) fn emit_assign(&mut self, op: AssignOp, target: &Expr, value: &Expr) {
-        let integer = self.expr_type(target).is_some_and(|t| t.deref_all().is_int());
-        // Case 1: In-place BufferVec<PackedStruct> field mutation (with loop hoisting!)
-        if let ExprKind::Field { expr: obj, field } = &target.kind {
-            if let ExprKind::Index { expr: bv_expr, index } = &obj.kind {
-                if let Some((layout, pf)) = self.lookup_bufvec_packed_field(bv_expr, field) {
-                    let (buf_expr, off_expr) =
-                        if let Some(hoist) = self.find_active_hoist(bv_expr, index).cloned() {
-                            (hoist.buf_local, format_hoisted_offset(&hoist.off_local, pf.offset))
-                        } else {
-                            let bv_s = self.emit_expr(bv_expr);
-                            let idx_s = self.emit_expr(index);
-                            (
-                                format!("{}.buf", bv_s),
-                                format_byte_offset(index, &idx_s, layout.stride, pf.offset),
-                            )
-                        };
-                    let rhs_prec = assign_rhs_prec(op);
-                    let rhs = self.emit_expr_prec(value, rhs_prec);
-                    let new_val = if op == AssignOp::Assign {
-                        if pf.prim == PackedPrim::Bool {
-                            format!("if {} then 1 else 0", rhs)
-                        } else {
-                            rhs
-                        }
-                    } else {
-                        let cur = format!("{}({}, {})", pf.prim.luau_read_fn(), buf_expr, off_expr);
-                        combine_assign_op(op, &cur, &rhs, integer)
-                    };
-                    self.writeln(&format!(
-                        "{}({}, {}, {})",
-                        pf.prim.luau_write_fn(),
-                        buf_expr,
-                        off_expr,
-                        new_val
-                    ));
-                    return;
-                }
-            }
-
-            // Case 2: Standalone #[packed] struct field mutation
-            if let Some((_, pf)) = self.lookup_packed_field(obj, field) {
-                let obj_s = self.emit_expr(obj);
-                let rhs = self.emit_expr_prec(value, assign_rhs_prec(op));
-                let new_val = if op == AssignOp::Assign {
-                    if pf.prim == PackedPrim::Bool {
-                        format!("if {} then 1 else 0", rhs)
-                    } else {
-                        rhs
-                    }
-                } else {
-                    let cur = format!("{}({}, {})", pf.prim.luau_read_fn(), obj_s, pf.offset);
-                    combine_assign_op(op, &cur, &rhs, integer)
-                };
-                self.writeln(&format!(
-                    "{}({}, {}, {})",
-                    pf.prim.luau_write_fn(),
-                    obj_s,
-                    pf.offset,
-                    new_val
-                ));
-                return;
-            }
+        let mut target = target;
+        while let ExprKind::Deref(inner) = &target.kind {
+            target = inner;
         }
-
-        // Case 3: BufferVec<Primitive> element assignment
-        if let ExprKind::Index { expr: bv_expr, index } = &target.kind {
-            if let Some(Type::BufferVec(elem)) =
-                self.expr_type(bv_expr).map(|t| t.deref_all().clone())
+        let ty = self.expr_type(target).unwrap_or(Type::Unknown);
+        let ty = ty.deref_all();
+        let scoped = match &target.kind {
+            ExprKind::Ident(_) => false,
+            ExprKind::Field { expr, .. } | ExprKind::TupleIndex { expr, .. } => match &expr.kind {
+                ExprKind::Ident(_) => false,
+                ExprKind::Index { expr: bv, .. } if is_direct_index(expr) => {
+                    !self.expr_type(bv).is_some_and(|t| matches!(t.deref_all(), Type::BufferVec(_)))
+                }
+                _ => true,
+            },
+            _ => !is_direct_index(target),
+        };
+        if scoped {
+            self.writeln("do");
+            self.indent += 1;
+        }
+        let mut rhs = self.emit_expr_prec(value, assign_rhs_prec(op));
+        if scoped && !matches!(value.kind, ExprKind::Int(..) | ExprKind::Float(..) | ExprKind::Bool(_)) {
+            let tmp = self.fresh_tmp("rhs");
+            self.writeln(&format!("local {} = {}", tmp, rhs));
+            rhs = tmp;
+        }
+        let packed_element = match (&target.kind, ty) {
+            (ExprKind::Index { expr, index }, Type::Struct(name, _))
+                if op == AssignOp::Assign
+                    && self.expr_type(expr).is_some_and(|t| matches!(t.deref_all(), Type::BufferVec(_))) =>
             {
-                if let Some(prim) = PackedPrim::from_type(&elem) {
-                    let (sz, _) = prim.size_align();
-                    let bv_s = self.emit_expr(bv_expr);
-                    let idx_s = self.emit_expr(index);
-                    let rhs = self.emit_expr_prec(value, assign_rhs_prec(op));
-                    let off = format_byte_offset(index, &idx_s, sz, 0);
-                    let new_val = if op == AssignOp::Assign {
-                        if prim == PackedPrim::Bool {
-                            format!("if {} then 1 else 0", rhs)
-                        } else {
-                            rhs
-                        }
-                    } else {
-                        let cur = format!("{}({}.buf, {})", prim.luau_read_fn(), bv_s, off);
-                        combine_assign_op(op, &cur, &rhs, integer)
-                    };
-                    self.writeln(&format!(
-                        "{}({}.buf, {}, {})",
-                        prim.luau_write_fn(),
-                        bv_s,
-                        off,
-                        new_val
-                    ));
-                    return;
+                self.types.packed_layouts.get(name).map(|layout| (expr, index, layout.stride))
+            }
+            _ => None,
+        };
+        if let Some((expr, index, stride)) = packed_element {
+            let bv = self.emit_place_part(expr);
+            let idx = self.emit_place_part(index);
+            let off = format_byte_offset(index, &idx, stride, 0);
+            self.writeln(&format!("buffer.copy({}.buf, {}, {}, 0, {})", bv, off, rhs, stride));
+        } else if let Some((prim, buf, off)) = self.emit_buffer_place(target) {
+            let new_val = if op == AssignOp::Assign {
+                if prim == PackedPrim::Bool {
+                    format!("if {} then 1 else 0", rhs)
+                } else {
+                    rhs
+                }
+            } else {
+                let cur = format!("{}({}, {})", prim.luau_read_fn(), buf, off);
+                combine_assign_op(op, &cur, &rhs, ty)
+            };
+            self.writeln(&format!("{}({}, {}, {})", prim.luau_write_fn(), buf, off, new_val));
+        } else {
+            let lhs = self.emit_assignment_place(target);
+            match op {
+                AssignOp::Assign => self.writeln(&format!("{} = {}", lhs, rhs)),
+                AssignOp::AddAssign => self.writeln(&format!("{} += {}", lhs, rhs)),
+                AssignOp::SubAssign => self.writeln(&format!("{} -= {}", lhs, rhs)),
+                AssignOp::MulAssign => self.writeln(&format!("{} *= {}", lhs, rhs)),
+                AssignOp::DivAssign if !ty.is_int() => self.writeln(&format!("{} /= {}", lhs, rhs)),
+                _ => self.writeln(&format!("{} = {}", lhs, combine_assign_op(op, &lhs, &rhs, ty))),
+            }
+        }
+        if scoped {
+            self.indent -= 1;
+            self.writeln("end");
+        }
+    }
+
+    fn emit_place_part(&mut self, expr: &Expr) -> String {
+        let code = self.emit_expr(expr);
+        if matches!(expr.kind, ExprKind::Ident(_) | ExprKind::Int(..)) {
+            return code;
+        }
+        let tmp = self.fresh_tmp("place");
+        self.writeln(&format!("local {} = {}", tmp, code));
+        tmp
+    }
+
+    fn emit_assignment_place(&mut self, target: &Expr) -> String {
+        match &target.kind {
+            ExprKind::Index { expr, index } => {
+                let obj = self.emit_place_part(expr);
+                let idx = self.emit_place_part(index);
+                if self.expr_type(expr).is_some_and(|t| matches!(t.deref_all(), Type::HashMap(..))) {
+                    format!("{}[{}]", obj, idx)
+                } else {
+                    format!("{}[{}]", obj, super::expr::format_plus_one(index, &idx))
                 }
             }
-        }
-
-        // Standard Luau assignment
-        let lhs = self.emit_expr(target);
-        let rhs = self.emit_expr(value);
-        match op {
-            AssignOp::Assign => self.writeln(&format!("{} = {}", lhs, rhs)),
-            AssignOp::AddAssign => self.writeln(&format!("{} += {}", lhs, rhs)),
-            AssignOp::SubAssign => self.writeln(&format!("{} -= {}", lhs, rhs)),
-            AssignOp::MulAssign => self.writeln(&format!("{} *= {}", lhs, rhs)),
-            AssignOp::DivAssign if !integer => self.writeln(&format!("{} /= {}", lhs, rhs)),
-            AssignOp::DivAssign | AssignOp::RemAssign => {
-                let result = combine_assign_op(op, &lhs, &format!("({})", rhs), integer);
-                self.writeln(&format!("{} = {}", lhs, result));
+            ExprKind::Field { expr, field } => {
+                format!("{}.{}", self.emit_place_part(expr), escape_field(field))
             }
-            AssignOp::BitAndAssign => self.writeln(&format!("{} = bit32.band({}, {})", lhs, lhs, rhs)),
-            AssignOp::BitOrAssign => self.writeln(&format!("{} = bit32.bor({}, {})", lhs, lhs, rhs)),
-            AssignOp::BitXorAssign => self.writeln(&format!("{} = bit32.bxor({}, {})", lhs, lhs, rhs)),
-            AssignOp::ShlAssign => self.writeln(&format!("{} = bit32.lshift({}, {})", lhs, lhs, rhs)),
-            AssignOp::ShrAssign => self.writeln(&format!("{} = bit32.rshift({}, {})", lhs, lhs, rhs)),
+            ExprKind::TupleIndex { expr, index } => {
+                format!("{}._{}", self.emit_place_part(expr), index)
+            }
+            _ => self.emit_expr(target),
         }
+    }
+
+    fn emit_buffer_place(&mut self, target: &Expr) -> Option<(PackedPrim, String, String)> {
+        let (bv, index, prim, stride, offset) = match &target.kind {
+            ExprKind::Field { expr: obj, field } => {
+                let packed = match &obj.kind {
+                    ExprKind::Index { expr: bv, index } => self.lookup_bufvec_packed_field(bv, field)
+                        .map(|(layout, pf)| (bv, index, layout.stride, pf)),
+                    _ => None,
+                };
+                let Some((bv, index, stride, pf)) = packed else {
+                    let (_, pf) = self.lookup_packed_field(obj, field)?;
+                    return Some((pf.prim, self.emit_place_part(obj), pf.offset.to_string()));
+                };
+                if let Some(hoist) = self.find_active_hoist(bv, index) {
+                    let off = format_hoisted_offset(&hoist.off_local, pf.offset);
+                    return Some((pf.prim, hoist.buf_local.clone(), off));
+                }
+                (bv, index, pf.prim, stride, pf.offset)
+            }
+            ExprKind::Index { expr: bv, index } => {
+                let ty = self.expr_type(bv)?;
+                let Type::BufferVec(elem) = ty.deref_all() else { return None };
+                let prim = PackedPrim::from_type(elem)?;
+                (bv, index, prim, prim.size_align().0, 0)
+            }
+            _ => return None,
+        };
+        let buf = format!("{}.buf", self.emit_place_part(bv));
+        let idx = self.emit_place_part(index);
+        Some((prim, buf, format_byte_offset(index, &idx, stride, offset)))
     }
 
     // ==================== CONTROL FLOW & MATCH ====================
@@ -862,7 +876,7 @@ impl<'a> LuauCodegen<'a> {
         self.propagate_outer_break_checks();
     }
 
-    fn propagate_outer_break_checks(&mut self) {
+    pub(crate) fn propagate_outer_break_checks(&mut self) {
         for (_, flag) in self.loop_labels.iter().rev() {
             if let Some(fl) = flag {
                 let f = fl.clone();
@@ -889,6 +903,11 @@ impl<'a> LuauCodegen<'a> {
     }
 }
 
+fn is_direct_index(expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Index { expr, index }
+        if matches!(expr.kind, ExprKind::Ident(_)) && matches!(index.kind, ExprKind::Ident(_) | ExprKind::Int(..)))
+}
+
 fn assign_rhs_prec(op: AssignOp) -> u8 {
     match op {
         AssignOp::Assign => 0,
@@ -898,19 +917,20 @@ fn assign_rhs_prec(op: AssignOp) -> u8 {
     }
 }
 
-fn combine_assign_op(op: AssignOp, cur: &str, rhs: &str, integer: bool) -> String {
+fn combine_assign_op(op: AssignOp, cur: &str, rhs: &str, ty: &Type) -> String {
     match op {
         AssignOp::AddAssign => format!("{} + {}", cur, rhs),
         AssignOp::SubAssign => format!("{} - {}", cur, rhs),
         AssignOp::MulAssign => format!("{} * {}", cur, rhs),
-        AssignOp::DivAssign if integer => format!("(math.modf({} / {}) + 0)", cur, rhs),
+        AssignOp::DivAssign if ty.is_int() => format!("(math.modf({} / {}) + 0)", cur, rhs),
         AssignOp::DivAssign => format!("{} / {}", cur, rhs),
-        AssignOp::RemAssign if integer => format!("(math.fmod({}, {}) + 0)", cur, rhs),
+        AssignOp::RemAssign if ty.is_int() => format!("(math.fmod({}, {}) + 0)", cur, rhs),
         AssignOp::RemAssign => format!("math.fmod({}, {})", cur, rhs),
         AssignOp::BitAndAssign => format!("bit32.band({}, {})", cur, rhs),
         AssignOp::BitOrAssign => format!("bit32.bor({}, {})", cur, rhs),
         AssignOp::BitXorAssign => format!("bit32.bxor({}, {})", cur, rhs),
         AssignOp::ShlAssign => format!("bit32.lshift({}, {})", cur, rhs),
+        AssignOp::ShrAssign if ty.is_int() && !ty.is_unsigned_int() => format!("bit32.arshift({}, {})", cur, rhs),
         AssignOp::ShrAssign => format!("bit32.rshift({}, {})", cur, rhs),
         AssignOp::Assign => rhs.to_string(),
     }

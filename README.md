@@ -6,6 +6,8 @@ I wanted Luau to feel closer to Rust without dragging in a heavy WASM runtime or
 
 Want to build it, run examples, or check the CLI commands? See [Usage.md](./Usage.md). You can also browse compiled `.rsluau` -> `.luau` examples on the [Code Preview page](https://nguyenngotanhoang.github.io/RustInLuau-RIL-/) or check the raw [Benchmark Verification report](./benchmarks/BENCHMARKS.md).
 
+See the [update log](./CHANGELOG.md) and [project commands](./Usage.md#project-commands).
+
 ## How it actually works
 
 You write `.rsluau` with structs, enums, exhaustive `match`, traits, generics, `Option`/`Result` with `?`, closures, and RAII `Drop`. The compiler type-checks everything ahead of time, runs an ownership and borrow pass, folds constants, monomorphizes generics, fuses iterator chains into single `for` loops, strips dead functions, and writes out a `.luau` file with zero external runtime dependencies.
