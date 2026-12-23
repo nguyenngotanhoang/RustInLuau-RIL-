@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::diagnostic::{Diagnostic, Diagnostics};
-use crate::expand::{collect_derives, get_luau_global_attr, has_attr};
+use crate::expand::{collect_derives, get_luau_global_attr, has_attr, ScriptKind};
 use crate::span::Span;
 use crate::types::*;
 
@@ -20,6 +20,7 @@ pub struct TypeChecker<'a> {
     current_ret: Option<Type>,
     current_self: Option<Type>,
     in_async_fn: bool,
+    script_kind: ScriptKind,
     current_generics: HashMap<String, Vec<String>>,
     trait_default_bodies: HashMap<(String, String), FnDecl>,
 }
@@ -33,9 +34,34 @@ impl<'a> TypeChecker<'a> {
             current_ret: None,
             current_self: None,
             in_async_fn: false,
+            script_kind: ScriptKind::Default,
             current_generics: HashMap::new(),
             trait_default_bodies: HashMap::new(),
         }
+    }
+
+    pub(crate) fn with_script_kind(mut self, kind: ScriptKind) -> Self {
+        self.script_kind = kind;
+        self
+    }
+
+    fn check_roblox_side(&mut self, owner: &str, member: &str, span: Span) {
+        let required = match (self.script_kind, owner, member) {
+            (ScriptKind::Server, "RemoteEvent", "FireServer" | "OnClientEvent")
+            | (ScriptKind::Server, "Players", "LocalPlayer") => "client",
+            (ScriptKind::Client, "RemoteEvent", "FireClient" | "FireAllClients" | "OnServerEvent")
+            | (ScriptKind::Client, "DataStoreService", "GetDataStore")
+            | (ScriptKind::Client, "DataStore", "GetAsync" | "SetAsync" | "RemoveAsync") => "server",
+            _ => return,
+        };
+        self.diags.push(
+            Diagnostic::error(
+                "E0010",
+                format!("{owner}.{member} requires a Roblox {required} script"),
+                span,
+            )
+            .with_help(format!("move this operation to a #![{required}] script")),
+        );
     }
 
     pub fn check_program(mut self, program: &mut Program) -> TypeTable {
@@ -643,6 +669,19 @@ impl<'a> TypeChecker<'a> {
                     let ann = ty.as_ref().map(|t| self.resolve_type_expr(t, &gset));
                     let init_ty = if let Some(expr) = init {
                         let actual = self.check_expr(expr, ann.as_ref());
+                        if matches!(actual, Type::Iterator(_))
+                            && matches!(&expr.kind, ExprKind::MethodCall { method, .. }
+                                if matches!(method.as_str(), "step_by" | "filter" | "map" | "skip" | "take" | "enumerate"))
+                        {
+                            self.diags.push(
+                                Diagnostic::error(
+                                    "E0002",
+                                    "iterator adapters cannot be stored directly",
+                                    expr.span,
+                                )
+                                .with_help("consume the chain in a for loop or call .collect() to store its values"),
+                            );
+                        }
                         if let Some(a) = &ann {
                             self.expect_compatible(a, &actual, expr.span);
                             a.clone()
@@ -854,6 +893,7 @@ impl<'a> TypeChecker<'a> {
                     return b.ty.clone();
                 }
                 if let Some(cty) = self.table.consts.get(name) {
+                    self.table.const_refs.insert(expr.span);
                     return cty.clone();
                 }
                 if let Some((sty, _)) = self.table.extern_statics.get(name) {
@@ -1071,6 +1111,7 @@ impl<'a> TypeChecker<'a> {
                         }
                     }
                     Type::Extern(ename) => {
+                        self.check_roblox_side(ename, field, expr.span);
                         // Typed Roblox API properties across Math, Instances, GUI, Players, Services, Events
                         match (ename.as_str(), field.as_str()) {
                             ("Vector2", "X" | "Y" | "Magnitude") => Type::F64,
@@ -1163,7 +1204,19 @@ impl<'a> TypeChecker<'a> {
 
             ExprKind::Index { expr: obj, index } => {
                 let ot = self.check_expr(obj, None);
-                let _it = self.check_expr(index, None);
+                let it = self.check_expr(index, None);
+                if matches!(ot.deref_all(), Type::BufferVec(_)) {
+                    let negative = matches!(&index.kind,
+                        ExprKind::Unary { op: UnaryOp::Neg, expr }
+                            if matches!(expr.kind, ExprKind::Int(n, _) if n > 0));
+                    if negative || !matches!(it, Type::Unknown | Type::Error | Type::Generic(_)) && !it.is_int() {
+                        self.diags.push(Diagnostic::error(
+                            "E0002",
+                            "BufferVec index must be a non-negative integer",
+                            index.span,
+                        ));
+                    }
+                }
                 match ot.deref_all() {
                     Type::Vec(e) | Type::Array(e, _) | Type::BufferVec(e) => e.as_ref().clone(),
                     Type::HashMap(_, v) => v.as_ref().clone(),
@@ -1977,6 +2030,7 @@ impl<'a> TypeChecker<'a> {
         if let Type::Extern(ename) = &base {
             if let Some(emethods) = self.table.extern_types.get(ename).cloned() {
                 if let Some(sig) = emethods.get(method) {
+                    self.check_roblox_side(ename, method, span);
                     for (arg, (_, pty, _)) in args.iter().zip(sig.params.iter().skip(1)) {
                         let at = self.check_expr(arg, Some(pty));
                         self.expect_compatible(pty, &at, arg.span);
@@ -2078,6 +2132,7 @@ impl<'a> TypeChecker<'a> {
             },
 
             Type::BufferVec(elem) => match method {
+                "iter" | "into_iter" => Type::Iterator(elem.clone()),
                 "push" => {
                     self.check_target_mutability(receiver);
                     if let Some(a) = args.first() {
@@ -2317,6 +2372,32 @@ impl<'a> TypeChecker<'a> {
                     Type::USize,
                     elem.as_ref().clone(),
                 ]))),
+                "step_by" => {
+                    if let [arg] = args {
+                        let ty = self.check_expr(arg, Some(&Type::USize));
+                        let invalid = match &arg.kind {
+                            ExprKind::Int(n, _) => *n <= 0,
+                            ExprKind::Unary { op: UnaryOp::Neg, expr } => {
+                                matches!(expr.kind, ExprKind::Int(..))
+                            }
+                            _ => false,
+                        };
+                        if invalid || !ty.is_int() && !matches!(ty, Type::Error | Type::Unknown) {
+                            self.diags.push(Diagnostic::error(
+                                "E0002",
+                                "`step_by` requires a positive integer",
+                                arg.span,
+                            ));
+                        }
+                    } else {
+                        self.diags.push(Diagnostic::error(
+                            "E0002",
+                            "`step_by` expects exactly one argument",
+                            span,
+                        ));
+                    }
+                    Type::Iterator(elem.clone())
+                }
                 "take" | "skip" => {
                     if let Some(a) = args.first() {
                         let _ = self.check_expr(a, Some(&Type::USize));
@@ -2584,6 +2665,12 @@ impl<'a> TypeChecker<'a> {
                             .with_help(format!("consider changing this to be mutable: `let mut {}`", name)),
                         );
                     }
+                } else if self.table.consts.contains_key(name) {
+                    self.diags.push(Diagnostic::error(
+                        "E0003",
+                        format!("cannot mutate constant `{}`", name),
+                        expr.span,
+                    ));
                 }
             }
             ExprKind::Field { expr: inner, .. }

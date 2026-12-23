@@ -10,6 +10,7 @@ pub enum OptLevel {
     O0 = 0,
     O1 = 1,
     O2 = 2,
+    O3 = 3,
 }
 
 impl OptLevel {
@@ -18,6 +19,7 @@ impl OptLevel {
             "0" | "O0" | "o0" => Some(Self::O0),
             "1" | "O1" | "o1" => Some(Self::O1),
             "2" | "O2" | "o2" => Some(Self::O2),
+            "3" | "O3" | "o3" => Some(Self::O3),
             _ => None,
         }
     }
@@ -33,6 +35,7 @@ pub enum IterSource {
         start: Expr,
         end: Expr,
         inclusive: bool,
+        step: i64,
     },
     Slice {
         expr: Expr,
@@ -48,6 +51,7 @@ pub enum IterStage {
     Enumerate,
     Take(Expr),
     Skip(Expr),
+    StepBy(Expr),
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +70,7 @@ pub enum IterConsumer {
     All { param: String, pred: Expr },
     Find { param: String, pred: Expr },
     ForEach { param: String, body: Expr },
+    For { label: Option<String>, pat: Pattern, body: Block },
     Min,
     Max,
 }
@@ -75,6 +80,122 @@ pub struct FusedIterPlan {
     pub source: IterSource,
     pub stages: Vec<IterStage>,
     pub consumer: IterConsumer,
+}
+
+fn small_int(expr: &Expr) -> Option<i64> {
+    match expr.kind {
+        ExprKind::Int(n, _) if i32::try_from(n).is_ok() => Some(n),
+        _ => None,
+    }
+}
+
+fn divisibility_filter(param: &str, pred: &Expr) -> Option<i64> {
+    let ExprKind::Binary { op: BinOp::Eq, left, right } = &pred.kind else {
+        return None;
+    };
+    let rem = if small_int(right) == Some(0) {
+        left
+    } else if small_int(left) == Some(0) {
+        right
+    } else {
+        return None;
+    };
+    let ExprKind::Binary { op: BinOp::Rem, left, right } = &rem.kind else {
+        return None;
+    };
+    if !matches!(&left.kind, ExprKind::Ident(name) if name == param) {
+        return None;
+    }
+    small_int(right).filter(|n| *n > 0)
+}
+
+impl FusedIterPlan {
+    fn bounds(&self) -> Option<(i64, i64, i64)> {
+        let IterSource::Range { start, end, inclusive, step } = &self.source else {
+            return None;
+        };
+        Some((small_int(start)?, small_int(end)? - i64::from(!inclusive), *step))
+    }
+
+    fn specialize_range(&mut self) -> bool {
+        let Some((mut first, mut last, mut stride)) = self.bounds() else {
+            return false;
+        };
+        let mut consumed = 0;
+        for stage in &self.stages {
+            if first > last {
+                break;
+            }
+            match stage {
+                IterStage::Filter { param, pred } if stride == 1 => {
+                    let Some(k) = divisibility_filter(param, pred) else {
+                        break;
+                    };
+                    stride = k;
+                    first += (-first).rem_euclid(k);
+                }
+                IterStage::StepBy(n) => {
+                    let Some(next) = small_int(n)
+                        .filter(|n| *n > 0)
+                        .and_then(|n| stride.checked_mul(n))
+                        .filter(|step| i32::try_from(*step).is_ok())
+                    else {
+                        break;
+                    };
+                    stride = next;
+                }
+                IterStage::Skip(n) => {
+                    let Some(skip) = small_int(n).filter(|n| *n >= 0) else {
+                        break;
+                    };
+                    first += skip * stride;
+                }
+                IterStage::Take(n) => {
+                    let Some(take) = small_int(n).filter(|n| *n >= 0) else {
+                        break;
+                    };
+                    last = last.min(first + (take - 1) * stride);
+                }
+                _ => break,
+            }
+            consumed += 1;
+        }
+        if consumed == 0 {
+            return false;
+        }
+        if first > last {
+            (first, last) = (0, -1);
+        }
+        if let IterSource::Range { start, end, inclusive, step } = &mut self.source {
+            start.kind = ExprKind::Int(first, None);
+            end.kind = ExprKind::Int(last, None);
+            *inclusive = true;
+            *step = stride;
+        }
+        self.stages.drain(..consumed);
+        true
+    }
+
+    pub(crate) fn static_reduction(&self) -> Option<i64> {
+        if !self.stages.is_empty() {
+            return None;
+        }
+        let (first, last, step) = self.bounds()?;
+        let count = if first > last { 0 } else { (last - first) / step + 1 };
+        match self.consumer {
+            IterConsumer::Count => Some(count),
+            IterConsumer::Sum if count == 0 => Some(0),
+            IterConsumer::Sum => {
+                let final_value = first + (count - 1) * step;
+                let max_abs = first.abs().max(final_value.abs());
+                if count.checked_mul(max_abs)? >= 1 << 53 {
+                    return None;
+                }
+                Some((first + final_value) * count / 2)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +245,7 @@ pub struct OptStats {
     pub packed_structs: usize,
     pub dead_fns_eliminated: usize,
     pub loops_hoisted: usize,
+    pub ranges_specialized: usize,
 }
 
 pub fn optimize_program(
@@ -140,7 +262,7 @@ pub fn optimize_program(
     info.stats.packed_structs = types.packed_layouts.len();
 
     // 1. Collect scalar constants & fold constant expressions (O1+)
-    let propagate_consts = opt_level >= OptLevel::O2;
+    let propagate_consts = (opt_level >= OptLevel::O2).then_some(&types.const_refs);
     if opt_level >= OptLevel::O1 {
         for item in &mut program.items {
             if let Item::Const(c) = item {
@@ -265,6 +387,14 @@ pub fn optimize_program(
     for mf in &info.monomorphized_fns.clone() {
         if let Some(body) = &mf.decl.body {
             detect_fused_iters_in_block(body, types, &mut info);
+        }
+    }
+
+    if opt_level >= OptLevel::O3 {
+        for plan in info.fused_iters.values_mut() {
+            if plan.specialize_range() || plan.static_reduction().is_some() {
+                info.stats.ranges_specialized += 1;
+            }
         }
     }
 
@@ -622,18 +752,23 @@ fn analyze_loop_hoists_in_expr(expr: &Expr, types: &TypeTable, info: &mut Optimi
             if matches!(iter.kind, ExprKind::Range { .. }) {
                 if let PatternKind::Ident { name: idx_var, .. } = &pat.kind {
                     let mut counts: HashMap<String, (usize, usize)> = HashMap::new(); // bv_name -> (uses, stride)
-                    let mut resized: HashSet<String> = HashSet::new();
-                    scan_bufvec_accesses_in_block(body, idx_var, types, &mut counts, &mut resized);
+                    let mut invalidated: HashSet<String> = HashSet::new();
+                    scan_bufvec_accesses_in_block(body, idx_var, types, &mut counts, &mut invalidated);
 
                     let mut hoists = Vec::new();
+                    let mut first_stride = None;
                     let mut sorted_bvs: Vec<(String, (usize, usize))> = counts.into_iter().collect();
                     sorted_bvs.sort_by(|a, b| a.0.cmp(&b.0));
 
                     for (bv_name, (uses, stride)) in sorted_bvs {
-                        if uses >= 2 && !resized.contains(&bv_name) {
+                        if uses >= 2 && !invalidated.contains(&bv_name) && !invalidated.contains(idx_var) {
                             hoists.push(LoopBufferHoist {
                                 buf_local: format!("_{}_buf", bv_name),
-                                off_local: format!("_{}_off", idx_var),
+                                off_local: if *first_stride.get_or_insert(stride) == stride {
+                                    format!("_{}_off", idx_var)
+                                } else {
+                                    format!("_{}_off_{}", idx_var, stride)
+                                },
                                 bv_name,
                                 index_var: idx_var.clone(),
                                 stride,
@@ -682,21 +817,26 @@ fn scan_bufvec_accesses_in_block(
     idx_var: &str,
     types: &TypeTable,
     counts: &mut HashMap<String, (usize, usize)>,
-    resized: &mut HashSet<String>,
+    invalidated: &mut HashSet<String>,
 ) {
     for stmt in &block.stmts {
         match stmt {
-            Stmt::Let { init: Some(e), .. } => {
-                scan_bufvec_accesses_in_expr(e, idx_var, types, counts, resized);
+            Stmt::Let { pat, init, .. } => {
+                if let PatternKind::Ident { name, .. } = &pat.kind {
+                    invalidated.insert(name.clone());
+                }
+                if let Some(e) = init {
+                    scan_bufvec_accesses_in_expr(e, idx_var, types, counts, invalidated);
+                }
             }
             Stmt::Expr(e) | Stmt::ExprNoSemi(e) => {
-                scan_bufvec_accesses_in_expr(e, idx_var, types, counts, resized);
+                scan_bufvec_accesses_in_expr(e, idx_var, types, counts, invalidated);
             }
             _ => {}
         }
     }
     if let Some(t) = &block.tail {
-        scan_bufvec_accesses_in_expr(t, idx_var, types, counts, resized);
+        scan_bufvec_accesses_in_expr(t, idx_var, types, counts, invalidated);
     }
 }
 
@@ -705,7 +845,7 @@ fn scan_bufvec_accesses_in_expr(
     idx_var: &str,
     types: &TypeTable,
     counts: &mut HashMap<String, (usize, usize)>,
-    resized: &mut HashSet<String>,
+    invalidated: &mut HashSet<String>,
 ) {
     match &expr.kind {
         ExprKind::Field { expr: obj, .. } => {
@@ -730,7 +870,7 @@ fn scan_bufvec_accesses_in_expr(
                     }
                 }
             }
-            scan_bufvec_accesses_in_expr(obj, idx_var, types, counts, resized);
+            scan_bufvec_accesses_in_expr(obj, idx_var, types, counts, invalidated);
         }
         ExprKind::MethodCall {
             receiver,
@@ -740,23 +880,25 @@ fn scan_bufvec_accesses_in_expr(
         } => {
             if matches!(method.as_str(), "push" | "pop" | "clear") {
                 if let ExprKind::Ident(bv_name) = &receiver.kind {
-                    resized.insert(bv_name.clone());
+                    invalidated.insert(bv_name.clone());
                 }
             }
-            scan_bufvec_accesses_in_expr(receiver, idx_var, types, counts, resized);
+            scan_bufvec_accesses_in_expr(receiver, idx_var, types, counts, invalidated);
             for a in args {
-                scan_bufvec_accesses_in_expr(a, idx_var, types, counts, resized);
+                scan_bufvec_accesses_in_expr(a, idx_var, types, counts, invalidated);
             }
         }
         ExprKind::Assign { target, value, .. } => {
-            // Compound assign (`+=`) both reads and writes the field -> count twice!
-            scan_bufvec_accesses_in_expr(target, idx_var, types, counts, resized);
-            scan_bufvec_accesses_in_expr(value, idx_var, types, counts, resized);
+            if let ExprKind::Ident(name) = &target.kind {
+                invalidated.insert(name.clone());
+            }
+            scan_bufvec_accesses_in_expr(target, idx_var, types, counts, invalidated);
+            scan_bufvec_accesses_in_expr(value, idx_var, types, counts, invalidated);
         }
         ExprKind::Binary { left, right, .. }
         | ExprKind::Index { expr: left, index: right } => {
-            scan_bufvec_accesses_in_expr(left, idx_var, types, counts, resized);
-            scan_bufvec_accesses_in_expr(right, idx_var, types, counts, resized);
+            scan_bufvec_accesses_in_expr(left, idx_var, types, counts, invalidated);
+            scan_bufvec_accesses_in_expr(right, idx_var, types, counts, invalidated);
         }
         ExprKind::Unary { expr: e, .. }
         | ExprKind::Cast { expr: e, .. }
@@ -764,32 +906,38 @@ fn scan_bufvec_accesses_in_expr(
         | ExprKind::Deref(e)
         | ExprKind::Try(e)
         | ExprKind::Await(e) => {
-            scan_bufvec_accesses_in_expr(e, idx_var, types, counts, resized);
+            scan_bufvec_accesses_in_expr(e, idx_var, types, counts, invalidated);
         }
         ExprKind::Call { callee, args } => {
-            scan_bufvec_accesses_in_expr(callee, idx_var, types, counts, resized);
+            scan_bufvec_accesses_in_expr(callee, idx_var, types, counts, invalidated);
             for a in args {
-                scan_bufvec_accesses_in_expr(a, idx_var, types, counts, resized);
+                if matches!(a.kind, ExprKind::Ref { is_mut: true, .. })
+                    || matches!(types.expr_types.get(&a.span).map(Type::deref_all), Some(Type::BufferVec(_)))
+                {
+                    crate::borrowcheck::collect_idents_in_expr(a, invalidated);
+                }
+                scan_bufvec_accesses_in_expr(a, idx_var, types, counts, invalidated);
             }
         }
-        ExprKind::Block(b) => scan_bufvec_accesses_in_block(b, idx_var, types, counts, resized),
+        ExprKind::Block(b) => scan_bufvec_accesses_in_block(b, idx_var, types, counts, invalidated),
         ExprKind::If {
             cond,
             then_branch,
             else_branch,
         } => {
-            scan_bufvec_accesses_in_expr(cond, idx_var, types, counts, resized);
-            scan_bufvec_accesses_in_block(then_branch, idx_var, types, counts, resized);
+            scan_bufvec_accesses_in_expr(cond, idx_var, types, counts, invalidated);
+            scan_bufvec_accesses_in_block(then_branch, idx_var, types, counts, invalidated);
             if let Some(eb) = else_branch {
-                scan_bufvec_accesses_in_expr(eb, idx_var, types, counts, resized);
+                scan_bufvec_accesses_in_expr(eb, idx_var, types, counts, invalidated);
             }
         }
         ExprKind::MacroCall { args, .. } | ExprKind::Tuple(args) | ExprKind::Array(args) => {
             for a in args {
-                scan_bufvec_accesses_in_expr(a, idx_var, types, counts, resized);
+                scan_bufvec_accesses_in_expr(a, idx_var, types, counts, invalidated);
             }
         }
-        _ => {}
+        ExprKind::Ident(_) => {}
+        _ => crate::borrowcheck::collect_idents_in_expr(expr, invalidated),
     }
 }
 
@@ -851,7 +999,7 @@ fn fold_block(
     block: &mut Block,
     const_ints: &HashMap<String, i64>,
     const_floats: &HashMap<String, f64>,
-    propagate_consts: bool,
+    propagate_consts: Option<&HashSet<Span>>,
     folded: &mut usize,
 ) {
     for stmt in &mut block.stmts {
@@ -874,11 +1022,11 @@ fn fold_expr(
     expr: &mut Expr,
     const_ints: &HashMap<String, i64>,
     const_floats: &HashMap<String, f64>,
-    propagate_consts: bool,
+    propagate_consts: Option<&HashSet<Span>>,
     folded: &mut usize,
 ) {
     // Propagate scalar constants directly when `-O2`
-    if propagate_consts {
+    if propagate_consts.is_some_and(|refs| refs.contains(&expr.span)) {
         if let ExprKind::Ident(name) = &expr.kind {
             if let Some(&v) = const_ints.get(name) {
                 expr.kind = ExprKind::Int(v, None);
@@ -898,8 +1046,10 @@ fn fold_expr(
             fold_expr(inner, const_ints, const_floats, propagate_consts, folded);
             match (&*op, &inner.kind) {
                 (UnaryOp::Neg, ExprKind::Int(v, s)) => {
-                    expr.kind = ExprKind::Int(-v, s.clone());
-                    *folded += 1;
+                    if let Some(n) = v.checked_neg() {
+                        expr.kind = ExprKind::Int(n, s.clone());
+                        *folded += 1;
+                    }
                 }
                 (UnaryOp::Neg, ExprKind::Float(v, s)) => {
                     expr.kind = ExprKind::Float(-v, s.clone());
@@ -907,10 +1057,6 @@ fn fold_expr(
                 }
                 (UnaryOp::Not, ExprKind::Bool(b)) => {
                     expr.kind = ExprKind::Bool(!b);
-                    *folded += 1;
-                }
-                (UnaryOp::Not, ExprKind::Unary { op: UnaryOp::Not, expr: double_inner }) => {
-                    expr.kind = double_inner.kind.clone();
                     *folded += 1;
                 }
                 _ => {}
@@ -922,19 +1068,25 @@ fn fold_expr(
 
             // Constant-constant folding
             match (&left.kind, &right.kind) {
-                (ExprKind::Int(a, sa), ExprKind::Int(b, sb)) => {
+                (ExprKind::Int(a, sa), ExprKind::Int(b, sb))
+                    if a.unsigned_abs() < (1 << 53) && b.unsigned_abs() < (1 << 53) =>
+                {
                     let suf = sa.clone().or_else(|| sb.clone());
                     let res = match op {
-                        BinOp::Add => Some(ExprKind::Int(a.wrapping_add(*b), suf)),
-                        BinOp::Sub => Some(ExprKind::Int(a.wrapping_sub(*b), suf)),
-                        BinOp::Mul => Some(ExprKind::Int(a.wrapping_mul(*b), suf)),
-                        BinOp::Div if *b != 0 => Some(ExprKind::Int(a / b, suf)),
-                        BinOp::Rem if *b != 0 => Some(ExprKind::Int(a % b, suf)),
-                        BinOp::BitAnd => Some(ExprKind::Int(a & b, suf)),
-                        BinOp::BitOr => Some(ExprKind::Int(a | b, suf)),
-                        BinOp::BitXor => Some(ExprKind::Int(a ^ b, suf)),
-                        BinOp::Shl => Some(ExprKind::Int(a.wrapping_shl(*b as u32), suf)),
-                        BinOp::Shr => Some(ExprKind::Int(a.wrapping_shr(*b as u32), suf)),
+                        BinOp::Add => a.checked_add(*b).map(|v| ExprKind::Int(v, suf)),
+                        BinOp::Sub => a.checked_sub(*b).map(|v| ExprKind::Int(v, suf)),
+                        BinOp::Mul => a.checked_mul(*b).map(|v| ExprKind::Int(v, suf)),
+                        BinOp::Div => a.checked_div(*b).map(|v| ExprKind::Int(v, suf)),
+                        BinOp::Rem => a.checked_rem(*b).map(|v| ExprKind::Int(v, suf)),
+                        BinOp::BitAnd => Some(ExprKind::Int((*a & *b) as u32 as i64, suf)),
+                        BinOp::BitOr => Some(ExprKind::Int((*a | *b) as u32 as i64, suf)),
+                        BinOp::BitXor => Some(ExprKind::Int((*a ^ *b) as u32 as i64, suf)),
+                        BinOp::Shl if (0..32).contains(b) => {
+                            Some(ExprKind::Int(((*a as u32) << *b) as i64, suf))
+                        }
+                        BinOp::Shr if (0..32).contains(b) && (0..=i32::MAX as i64).contains(a) => {
+                            Some(ExprKind::Int(a >> b, suf))
+                        }
                         BinOp::Eq => Some(ExprKind::Bool(a == b)),
                         BinOp::NotEq => Some(ExprKind::Bool(a != b)),
                         BinOp::Lt => Some(ExprKind::Bool(a < b)),
@@ -959,6 +1111,9 @@ fn fold_expr(
                         _ => None,
                     };
                     if let Some(new_kind) = res {
+                        if matches!(new_kind, ExprKind::Float(v, _) if !v.is_finite()) {
+                            return;
+                        }
                         expr.kind = new_kind;
                         *folded += 1;
                         return;
@@ -1137,7 +1292,9 @@ fn detect_fused_iters_in_expr(expr: &Expr, types: &TypeTable, info: &mut Optimiz
     if let Some(plan) = try_extract_iter_plan(expr, types) {
         info.fused_iters.insert(expr.span, plan);
         info.stats.iterators_fused += 1;
-        return;
+        if !matches!(expr.kind, ExprKind::For { .. }) {
+            return;
+        }
     }
 
     match &expr.kind {
@@ -1240,6 +1397,26 @@ fn detect_fused_iters_in_expr(expr: &Expr, types: &TypeTable, info: &mut Optimiz
 }
 
 fn try_extract_iter_plan(expr: &Expr, types: &TypeTable) -> Option<FusedIterPlan> {
+    if let ExprKind::For { label, pat, iter, body } = &expr.kind {
+        if !matches!(types.expr_types.get(&iter.span)?, Type::Iterator(_)) {
+            return None;
+        }
+        let mut stages = Vec::new();
+        let source = unwind_iter_chain(iter, types, &mut stages)?;
+        if stages.is_empty() {
+            return None;
+        }
+        stages.reverse();
+        return Some(FusedIterPlan {
+            source,
+            stages,
+            consumer: IterConsumer::For {
+                label: label.clone(),
+                pat: pat.clone(),
+                body: body.clone(),
+            },
+        });
+    }
     let ExprKind::MethodCall {
         receiver,
         method,
@@ -1321,6 +1498,7 @@ fn unwind_iter_chain(
             start: (**s).clone(),
             end: (**e).clone(),
             inclusive: *inclusive,
+            step: 1,
         }),
         ExprKind::MethodCall {
             receiver,
@@ -1369,6 +1547,10 @@ fn unwind_iter_chain(
             }
             "take" => {
                 stages_rev.push(IterStage::Take(args.first()?.clone()));
+                unwind_iter_chain(receiver, types, stages_rev)
+            }
+            "step_by" => {
+                stages_rev.push(IterStage::StepBy(args.first()?.clone()));
                 unwind_iter_chain(receiver, types, stages_rev)
             }
             "skip" => {

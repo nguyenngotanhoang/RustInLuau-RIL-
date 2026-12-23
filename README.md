@@ -6,6 +6,8 @@ I wanted Luau to feel closer to Rust without dragging in a heavy WASM runtime or
 
 Want to build it, run examples, or check the CLI commands? See [Usage.md](./Usage.md). You can also browse compiled `.rsluau` -> `.luau` examples on the [Code Preview page](https://nguyenngotanhoang.github.io/RustInLuau-RIL-/) or check the raw [Benchmark Verification report](./benchmarks/BENCHMARKS.md).
 
+See the [update log](./CHANGELOG.md) and [project commands](./Usage.md#project-commands).
+
 ## How it actually works
 
 You write `.rsluau` with structs, enums, exhaustive `match`, traits, generics, `Option`/`Result` with `?`, closures, and RAII `Drop`. The compiler type-checks everything ahead of time, runs an ownership and borrow pass, folds constants, monomorphizes generics, fuses iterator chains into single `for` loops, strips dead functions, and writes out a `.luau` file with zero external runtime dependencies.
@@ -30,6 +32,10 @@ Rust's borrow checker can be rough if you're coming straight from Luau, so `rslu
 It's not a drop-in `rustc` replacement, and you can't pull arbitrary crates off crates.io; it's a standalone compiler covering roughly 90% of day-to-day Rust syntax aimed specifically at Luau CLI and Roblox Studio (`extern "luau"` and `use roblox::*;` map directly to `Vector3`, `CFrame`, `Instance`, `task`, and `workspace`).
 
 For installation, CLI commands (`build`, `run`, `inspect`, `watch`, `bench`, `repl`, `check`, `explain`, `init`), and examples, head to [Usage.md](./Usage.md).
+
+## Optional tools
+
+Use [the optimization guide](./Usage.md) for `-O3` range specialization and [the editor setup](./Usage.md#optional-language-server) for `rsluau-lsp`. The [benchmark comparison](./benchmarks/BENCHMARKS.md#range-specialization-on-x86_64) includes the raw measurements.
 
 ## License
 

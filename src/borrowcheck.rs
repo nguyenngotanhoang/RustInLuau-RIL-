@@ -347,6 +347,25 @@ impl<'a> BorrowChecker<'a> {
         self.check_expr(expr, UseContext::Move);
     }
 
+    fn merge_conditional_moves(
+        &mut self,
+        saved: HashMap<String, LocalVar>,
+        else_branch: Option<&Expr>,
+        ctx: UseContext,
+    ) {
+        let after_then = std::mem::replace(&mut self.vars, saved);
+        if let Some(branch) = else_branch {
+            self.check_expr(branch, ctx);
+        }
+        for (name, var) in after_then {
+            if matches!(var.state, VarState::Moved(_)) {
+                if let Some(current) = self.vars.get_mut(&name) {
+                    current.state = var.state;
+                }
+            }
+        }
+    }
+
     fn check_expr(&mut self, expr: &Expr, ctx: UseContext) {
         match &expr.kind {
             ExprKind::Int(_, _)
@@ -538,19 +557,7 @@ impl<'a> BorrowChecker<'a> {
                 self.check_expr(cond, UseContext::Read);
                 let saved = self.vars.clone();
                 self.check_block(then_branch, false);
-                let after_then = self.vars.clone();
-                if let Some(eb) = else_branch {
-                    self.vars = saved;
-                    self.check_expr(eb, ctx);
-                    // Merge: if moved in either branch, mark moved
-                    for (k, v_then) in after_then {
-                        if matches!(v_then.state, VarState::Moved(_)) {
-                            if let Some(v_cur) = self.vars.get_mut(&k) {
-                                v_cur.state = v_then.state;
-                            }
-                        }
-                    }
-                }
+                self.merge_conditional_moves(saved, else_branch.as_deref(), ctx);
             }
 
             ExprKind::IfLet {
@@ -571,10 +578,7 @@ impl<'a> BorrowChecker<'a> {
                 self.bind_pattern_vars(pat, &st, None, pat.span);
                 self.check_block(then_branch, false);
                 self.pop_scope();
-                if let Some(eb) = else_branch {
-                    self.vars = saved;
-                    self.check_expr(eb, ctx);
-                }
+                self.merge_conditional_moves(saved, else_branch.as_deref(), ctx);
             }
 
             ExprKind::Match { scrutinee, arms } => {
@@ -956,7 +960,7 @@ fn compute_last_uses_in_block(block: &Block) -> HashMap<String, usize> {
     last
 }
 
-fn collect_idents_in_expr(expr: &Expr, out: &mut HashSet<String>) {
+pub(crate) fn collect_idents_in_expr(expr: &Expr, out: &mut HashSet<String>) {
     match &expr.kind {
         ExprKind::Ident(n) => {
             out.insert(n.clone());

@@ -324,8 +324,8 @@ impl<'a> Lexer<'a> {
 
         if is_float {
             match text.parse::<f64>() {
-                Ok(v) => TokenKind::Float(v, suffix),
-                Err(_) => {
+                Ok(v) if v.is_finite() => TokenKind::Float(v, suffix),
+                _ => {
                     diags.push(Diagnostic::error(
                         "E0001",
                         "invalid float literal",
@@ -358,38 +358,39 @@ impl<'a> Lexer<'a> {
         None
     }
 
+    fn advance_char(&mut self) -> Option<char> {
+        let ch = self.src[self.pos..].chars().next()?;
+        self.pos += ch.len_utf8();
+        Some(ch)
+    }
+
     fn lex_string(&mut self, diags: &mut Diagnostics) -> String {
         let start = self.pos;
         self.pos += 1; // opening '"'
         let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                self.pos += 1;
+        while let Some(ch) = self.advance_char() {
+            if ch == '"' {
                 return out;
             }
-            if b == b'\\' {
-                self.pos += 1;
-                if let Some(esc) = self.advance() {
+            if ch == '\\' {
+                if let Some(esc) = self.advance_char() {
                     match esc {
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'\\' => out.push('\\'),
-                        b'"' => out.push('"'),
-                        b'\'' => out.push('\''),
-                        b'0' => out.push('\0'),
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        '\\' => out.push('\\'),
+                        '"' => out.push('"'),
+                        '\'' => out.push('\''),
+                        '0' => out.push('\0'),
                         other => {
                             out.push('\\');
-                            out.push(other as char);
+                            out.push(other);
                         }
                     }
                 }
                 continue;
             }
-            let ch = self.src[self.pos..].chars().next().unwrap();
             out.push(ch);
-            self.pos += ch.len_utf8();
         }
         diags.push(Diagnostic::error(
             "E0001",
@@ -406,15 +407,15 @@ impl<'a> Lexer<'a> {
         // Check escaped char literal: '\n', '\\', etc.
         if self.peek() == Some(b'\\') {
             self.pos += 1;
-            let ch = match self.advance() {
-                Some(b'n') => '\n',
-                Some(b'r') => '\r',
-                Some(b't') => '\t',
-                Some(b'\\') => '\\',
-                Some(b'\'') => '\'',
-                Some(b'"') => '"',
-                Some(b'0') => '\0',
-                Some(c) => c as char,
+            let ch = match self.advance_char() {
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some('t') => '\t',
+                Some('\\') => '\\',
+                Some('\'') => '\'',
+                Some('"') => '"',
+                Some('0') => '\0',
+                Some(c) => c,
                 None => '\0',
             };
             if self.peek() == Some(b'\'') {

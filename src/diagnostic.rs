@@ -250,6 +250,11 @@ pub fn explain_code(code: &str) -> Option<&'static str> {
              In RustInLuau, `.await` suspends the enclosing Roblox task / Luau coroutine until a `Future<T>` or `TaskHandle<T>` completes.\n\
              Fix: Mark the enclosing function as `async fn` (or spawn it with `spawn!(...)`).",
         ),
+        "E0010" => Some(
+            "E0010: Roblox API used on the wrong side of the client/server boundary.\n\
+             Use FireServer and OnClientEvent on the client. Use FireClient, FireAllClients,\n\
+             OnServerEvent and DataStore operations on the server.",
+        ),
         "E0020" => Some(
             "E0020: Use of moved value (active in `ergonomic` and `strict` modes).\n\
              Non-Copy values (like `String`, `Vec<T>`, `HashMap`, and non-Copy structs) transfer ownership\n\
@@ -307,6 +312,7 @@ pub fn all_error_codes() -> &'static [(&'static str, &'static str, &'static str)
         ("E0007", "Traits", "Unsatisfied trait bound or missing trait method"),
         ("E0008", "Packed", "Unsupported field type in `#[packed]` buffer struct"),
         ("E0009", "Async", "`.await` used outside an `async fn`"),
+        ("E0010", "Roblox", "API unavailable in the declared script kind"),
         ("E0020", "Ownership", "Use of moved value (`ergonomic` & `strict`)"),
         ("E0021", "Borrow", "Mutable borrow while immutably borrowed (`strict`)"),
         ("E0022", "Borrow", "Double mutable borrow at the same time (`strict`)"),

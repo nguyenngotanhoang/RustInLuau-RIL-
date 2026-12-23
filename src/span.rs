@@ -87,11 +87,12 @@ impl SourceFile {
 #[derive(Debug, Default, Clone)]
 pub struct SourceMap {
     files: Vec<SourceFile>,
+    pub(crate) module_paths: Vec<std::path::PathBuf>,
 }
 
 impl SourceMap {
     pub fn new() -> Self {
-        Self { files: Vec::new() }
+        Self::default()
     }
 
     pub fn add_file(&mut self, name: impl Into<String>, source: impl Into<String>) -> usize {

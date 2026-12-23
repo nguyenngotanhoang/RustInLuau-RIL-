@@ -21,6 +21,30 @@ rsluau inspect examples/03_packed_ecs_and_iterators.rsluau -O2 --annotate
 rsluau check examples/03_packed_ecs_and_iterators.rsluau --all-modes
 ```
 
+## Range specialization on x86_64
+
+The baseline is commit `1e556ed` on `main`. Both compiler binaries were built in release mode with Rust 1.85.1. The measurements below use Luau 0.751 on Linux x86_64. The two inputs come from [run_benchmarks.sh](./run_benchmarks.sh).
+
+Each cell reports the median of 15 runs in milliseconds. The harness discards one warm-up per configuration, rotates the order of the three builds and launches a fresh Luau process for every sample. The program measures the loop with `os.clock()`. The heap column is the rounded `gcinfo()` reading after the workload for all three builds. It does not measure peak process memory.
+
+| Workload | Runtime | Main O2 | Updated O2 | Updated O3 | Heap (KB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Filter, map and sum | VM | 14.87 | 14.44 | 4.24 | 54 |
+| Filter, map and sum | Native | 5.33 | 5.01 | 2.23 | 54 |
+| Particle updates | VM | 298.13 | 284.16 | 289.38 | 682 |
+| Particle updates | Native | 31.59 | 31.38 | 28.66 | 682 |
+
+On the iterator workload, O3 visits only the 100,000 even values per pass. The native median was 2.39 times faster than the baseline and the VM median was 3.51 times faster. The particle workload emitted the same executable Luau in all three configurations. Its timing differences reflect measurement variability. Both O2 builds produced identical Luau for each workload.
+
+All 180 recorded samples matched the expected printed values, `12500125000` for the iterator total and `10.800` for the particle checksum. See [the individual measurements](./compare.csv). These results apply to these two workloads on this host. Mobile and Studio performance can differ.
+
+To repeat the comparison, build the baseline and candidate in separate directories. Run the following from the candidate checkout with Python 3, `luau` and `luau-analyze` available. The CSV labels come from the compiler options passed by the harness.
+
+```bash
+cargo build --locked --release
+python3 benchmarks/compare.py /path/to/baseline/target/release/rsluau target/release/rsluau --runs 15 > measurements.csv
+```
+
 ## Test environments
 
 - **Primary (verified for `rsluau 0.2.0`):** Android 15 (Linux kernel `6.6.118-android15`, `aarch64`, 8-core ARM64), compiled with `rustc 1.100.0`, run with `luau` and `luau --codegen` (ARM64 native JIT).

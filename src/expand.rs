@@ -65,15 +65,21 @@ pub fn expand_program(
             }
             "no_native" => directives.native = false,
             "no_strict" => directives.strict_luau = false,
-            "module" | "library" => {
-                directives.is_module = true;
-                directives.script_kind = ScriptKind::Module;
-            }
-            "server" | "roblox_server" => {
-                directives.script_kind = ScriptKind::Server;
-            }
-            "client" | "roblox_client" => {
-                directives.script_kind = ScriptKind::Client;
+            "module" | "library" | "server" | "roblox_server" | "client" | "roblox_client" => {
+                let kind = match attr.name.as_str() {
+                    "server" | "roblox_server" => ScriptKind::Server,
+                    "client" | "roblox_client" => ScriptKind::Client,
+                    _ => ScriptKind::Module,
+                };
+                if directives.script_kind != ScriptKind::Default && directives.script_kind != kind {
+                    diags.push(Diagnostic::error(
+                        "E0001",
+                        "conflicting script kinds: choose one of #![module], #![server], or #![client]",
+                        attr.span,
+                    ));
+                }
+                directives.is_module = kind == ScriptKind::Module;
+                directives.script_kind = kind;
             }
             _ => {}
         }
@@ -206,6 +212,7 @@ fn load_mod_file(
         dir.join(name).join("mod.rs"),
     ];
     for path in &candidates {
+        sources.module_paths.push(path.clone());
         if path.exists() {
             match std::fs::read_to_string(path) {
                 Ok(src) => {
